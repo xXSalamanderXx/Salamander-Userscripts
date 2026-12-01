@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YOUTUBE-Modern-Clean-Tabbed-Tube
 // @namespace    https://github.com/xXSalamanderXx/Salamander-Userscripts
-// @version      3.0.7
+// @version      3.0.8
 // @description  Rounded YouTube tabs with a configurable default panel.
 // @updateURL    https://raw.githubusercontent.com/xXSalamanderXx/Salamander-Userscripts/main/YOUTUBE-Modern-Clean-Tabbed-Tube.user.js
 // @downloadURL  https://raw.githubusercontent.com/xXSalamanderXx/Salamander-Userscripts/main/YOUTUBE-Modern-Clean-Tabbed-Tube.user.js
@@ -4472,6 +4472,13 @@ function getLangForPage() {
           cancelDefault();
           const activeLink = target;
 
+          // Release pointer-acquired focus so playback shortcuts do not ring the tab.
+          // Keyboard activation keeps focus, and the click flash is independent.
+          if (evt.isTrusted && evt.detail > 0 && document.activeElement === activeLink &&
+              ['#tab-info', '#tab-comments', '#tab-videos'].includes(activeLink.getAttribute('tyt-tab-content'))) {
+            activeLink.blur();
+          }
+
           // If the requested tab is already active, do not re-run its
           // activation logic. This prevents redundant comments loading and
           // bogus "Show more" state changes.
@@ -6045,7 +6052,7 @@ GM_registerMenuCommand('Modern Clean Tabbed Tube: Settings', () => {
     <dialog aria-labelledby="mctt-title">
       <form>
         <h2 id="mctt-title">Modern Clean Tabbed Tube</h2>
-        <p>By xXSalamanderXx · v3.0.7</p>
+        <p>By xXSalamanderXx · v3.0.8</p>
         <label for="mctt-choice">Default tab on new videos</label>
         <select id="mctt-choice" aria-describedby="mctt-help"></select>
         <p id="mctt-help">Choose 'None' to start with all tabs closed. Changes take effect on next page load.</p>
