@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YOUTUBE-Modern-Clean-Tabbed-Tube
 // @namespace    https://github.com/xXSalamanderXx/Salamander-Userscripts
-// @version      3.1.2
+// @version      3.1.3
 // @description  Rounded YouTube tabs with a configurable default panel.
 // @updateURL    https://raw.githubusercontent.com/xXSalamanderXx/Salamander-Userscripts/main/YOUTUBE-Modern-Clean-Tabbed-Tube.user.js
 // @downloadURL  https://raw.githubusercontent.com/xXSalamanderXx/Salamander-Userscripts/main/YOUTUBE-Modern-Clean-Tabbed-Tube.user.js
@@ -1092,6 +1092,7 @@ function getLangForPage() {
       const state = liveTabState;
       if (!state) return;
       liveTabState = null;
+      clearTimeout(state.chatWaitTimer);
       const { flexy, chat, origin, parent, panel, teaser, status } = state;
       if (chat?.hasAttribute('data-mctt-tab-chat') && chat.parentNode?.id === 'tab-comments') {
         if (origin?.parentNode?.isConnected) moveLiveChat(origin.parentNode, chat, origin);
@@ -1156,14 +1157,22 @@ function getLangForPage() {
         return isNativeChatUrl(doc.URL) ? 'ready' : 'invalid';
       } catch (_) { return 'invalid'; }
     };
-    const showLiveDisabled = (slot, state) => {
-      if (state.status?.isConnected) return;
-      const message = document.createElement('em');
-      message.setAttribute('data-mctt-chat-status', '');
-      message.setAttribute('role', 'status');
-      message.textContent = 'Comments are disabled for this live.';
-      state.status = message;
-      slot.append(message);
+    const chatDiscoveryMs = 8000;
+    const chatStatusFor = (health, expected, expired) => {
+      if (health === 'ready') return 'ready';
+      return !expected && expired ? 'disabled' : 'loading';
+    };
+    const showLiveChatStatus = (slot, state, mode) => {
+      if (mode === 'ready') { state.status?.remove(); return; }
+      if (!state.status?.isConnected || state.status.dataset.mcttChatStatus !== mode) {
+        state.status?.remove();
+        const message = document.createElement('div');
+        message.dataset.mcttChatStatus = mode;
+        message.setAttribute('role', 'status');
+        message.textContent = mode === 'disabled' ? 'Comments are disabled for this live.' : 'Loading live chat…';
+        state.status = message;
+        slot.append(message);
+      }
     };
     const applyChatTheme = iframe => {
       if (!iframe.closest('[data-mctt-tab-chat]')) return;
@@ -1251,20 +1260,30 @@ function getLangForPage() {
         schedulePills();
       }
       const selected = button.classList.contains('active');
-      if (!selected) return;
+      if (!selected) {
+        clearTimeout(state.chatWaitTimer);
+        state.chatWaitTimer = undefined;
+        state.chatWaitStarted = undefined;
+        return;
+      }
+      if (state.chatWaitStarted === undefined) {
+        state.chatWaitStarted = performance.now();
+        state.chatWaitTimer = setTimeout(scheduleLiveTab, chatDiscoveryMs);
+      }
+      const expired = performance.now() - state.chatWaitStarted >= chatDiscoveryMs;
       const candidates = [...flexy.querySelectorAll(liveChatSelector)].filter(node => !node.closest('noscript'));
       const chat = candidates.find(node => chatFrameHealth(node.querySelector('iframe#chatframe, iframe')) === 'ready') ||
         candidates.find(node => chatFrameHealth(node.querySelector('iframe#chatframe, iframe')) === 'pending');
       if (!chat) {
         state.chat?.removeAttribute('data-mctt-chat-ready');
-        showLiveDisabled(slot, state);
+        showLiveChatStatus(slot, state, chatStatusFor('missing', false, expired));
         return;
       }
       const iframe = chat.querySelector('iframe#chatframe, iframe');
-      const ready = chatFrameHealth(iframe) === 'ready';
-      chat.toggleAttribute('data-mctt-chat-ready', ready);
-      if (ready) state.status?.remove();
-      else showLiveDisabled(slot, state);
+      const health = chatFrameHealth(iframe);
+      chat.toggleAttribute('data-mctt-chat-ready', health === 'ready');
+      const expected = isNativeChatUrl(iframe?.getAttribute('src'));
+      showLiveChatStatus(slot, state, chatStatusFor(health, expected, expired));
       if (chat !== state.chat) {
         state.origin?.remove();
         state.panel?.removeAttribute('data-mctt-chat-source');
@@ -6241,7 +6260,8 @@ const styles = {
   }
   ytd-watch-flexy[tyt-tab][hide-default-text-inline-expander] #bottom-row #description
     ytd-watch-info-text[data-mctt-pill]:not([data-mctt-pill-expandable]) { cursor: default; }
-  #right-tabs [data-mctt-chat-status] { display: block; padding: 18px; color: var(--mctt-muted); font-style: italic; }
+  #right-tabs [data-mctt-chat-status] { display: block; padding: 18px; color: var(--mctt-muted); font-size: 14px; line-height: 1.5; }
+  #right-tabs [data-mctt-chat-status="disabled"] { font-style: italic; }
   ytd-watch-flexy[data-mctt-live-watch] #right-tabs #tab-comments > ytd-live-chat-frame[data-mctt-tab-chat]:not([data-mctt-chat-ready]) {
     display: none !important;
   }
@@ -6475,7 +6495,7 @@ GM_registerMenuCommand('Modern Clean Tabbed Tube: Settings', () => {
     <dialog aria-labelledby="mctt-title">
       <form>
         <h2 id="mctt-title">Modern Clean Tabbed Tube</h2>
-        <p>By xXSalamanderXx · v3.1.2</p>
+        <p>By xXSalamanderXx · v3.1.3</p>
         <label for="mctt-choice">Default tab on new videos</label>
         <select id="mctt-choice" aria-describedby="mctt-help"></select>
         <p id="mctt-help">Choose 'None' to start with all tabs closed. Changes take effect on next page load.</p>
