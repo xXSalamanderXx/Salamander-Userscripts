@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YOUTUBE-Modern-Clean-Tabbed-Tube
 // @namespace    https://github.com/xXSalamanderXx/Salamander-Userscripts
-// @version      3.1.0
+// @version      3.1.1
 // @description  Rounded YouTube tabs with a configurable default panel.
 // @updateURL    https://raw.githubusercontent.com/xXSalamanderXx/Salamander-Userscripts/main/YOUTUBE-Modern-Clean-Tabbed-Tube.user.js
 // @downloadURL  https://raw.githubusercontent.com/xXSalamanderXx/Salamander-Userscripts/main/YOUTUBE-Modern-Clean-Tabbed-Tube.user.js
@@ -879,17 +879,70 @@ function getLangForPage() {
     if (typeof pill.detailed === 'boolean') pill.detailed = expanded;
     pill.toggleAttribute('detailed', expanded);
   };
+  const pillChecks = new WeakMap();
+  const pillSignature = pill => {
+    const walker = document.createTreeWalker(pill, NodeFilter.SHOW_TEXT);
+    const text = [];
+    for (let node; (node = walker.nextNode());) {
+      let value = node.data.trim();
+      if (!value) continue;
+      const owner = node.parentElement;
+      if (owner.closest('style, script, yt-animated-rolling-number, tp-yt-paper-tooltip, yt-tooltip, [aria-hidden="true"]')) continue;
+      let visible = true;
+      for (let el = owner; el && el !== pill; el = el.parentElement) {
+        const style = getComputedStyle(el);
+        if (el.hidden || style.display === 'none' || style.visibility === 'hidden') { visible = false; break; }
+      }
+      if (!visible) continue;
+      if (owner.closest('#view-count') && /watching\s+now/i.test(value)) value = value.replace(/^[\d.,\s\u00a0]*(?=watching\s+now)/i, '');
+      text.push(value);
+    }
+    const links = [...pill.querySelectorAll('a[href]')].filter(a => a.getClientRects().length).map(a => a.getAttribute('href'));
+    return JSON.stringify([text.join(' ').replace(/\s+/g, ' ').toLowerCase(), links]);
+  };
+  const checkPill = (pill, video) => {
+    const data = insp(pill)?.data;
+    const existing = pillChecks.get(pill);
+    if (existing?.video === video && existing.data === data) return;
+    const check = { video, data };
+    pillChecks.set(pill, check);
+    pill.removeAttribute('role');
+    pill.removeAttribute('data-mctt-pill-expandable');
+    setPillExpanded(pill, false);
+    pill.removeAttribute('aria-expanded');
+    if (!pill.getClientRects().length || !pill.querySelector('#view-count, #date-text, #info')) {
+      pillChecks.delete(pill);
+      return;
+    }
+    const compact = pillSignature(pill);
+    pill.setAttribute('data-mctt-pill-probing', '');
+    setPillExpanded(pill, true);
+    const immediate = pillSignature(pill);
+    requestAnimationFrame(() => {
+      if (pillChecks.get(pill) !== check) return;
+      const detailed = pillSignature(pill);
+      const expandable = compact !== detailed || compact !== immediate;
+      setPillExpanded(pill, false);
+      pill.removeAttribute('data-mctt-pill-probing');
+      if (expandable) {
+        pill.setAttribute('role', 'button');
+        pill.setAttribute('data-mctt-pill-expandable', '');
+      } else {
+        pill.removeAttribute('aria-expanded');
+      }
+    });
+  };
   let pillVideo;
   const preparePills = () => {
     const nextVideo = new URL(location.href).searchParams.get('v');
     const changed = nextVideo !== pillVideo;
     pillVideo = nextVideo;
     for (const pill of document.querySelectorAll(pillSelector)) {
-      if (!changed && pill.hasAttribute('data-mctt-pill')) continue;
-      pill.setAttribute('data-mctt-pill', '');
-      pill.setAttribute('role', 'button');
-      pill.removeAttribute('tabindex');
-      setPillExpanded(pill, false);
+      if (changed || !pill.hasAttribute('data-mctt-pill')) {
+        pill.setAttribute('data-mctt-pill', '');
+        pill.removeAttribute('tabindex');
+      }
+      checkPill(pill, nextVideo);
     }
   };
   let pillFrame = 0;
@@ -903,6 +956,8 @@ function getLangForPage() {
           (node.localName === 'ytd-watch-info-text' || node.querySelector('ytd-watch-info-text'))))) schedulePills();
   }).observe(document.documentElement, {subtree:true, childList:true, attributes:true, attributeFilter:['hide-default-text-inline-expander','tyt-tab','video-id']});
   document.addEventListener('yt-navigate-finish', schedulePills);
+  document.addEventListener('yt-page-data-updated', schedulePills);
+  document.addEventListener('loadedmetadata', schedulePills, true);
   const flashPulses = new WeakMap();
   const flashControl = (element, forceLight = false) => {
     flashPulses.get(element)?.cancel();
@@ -919,7 +974,12 @@ function getLangForPage() {
     if (!(target instanceof Element)) return;
     const pill = target.closest(pillSelector);
     if (!pill) return;
-    if (event.detail === 0 || (pill.getAttribute('aria-expanded') === 'true' && target.closest('a[href]'))) return;
+    if (target.closest('a[href]')) return;
+    if (!pill.hasAttribute('data-mctt-pill-expandable')) {
+      event.stopImmediatePropagation();
+      return;
+    }
+    if (event.detail === 0) return;
     event.preventDefault();
     event.stopImmediatePropagation();
     setPillExpanded(pill, pill.getAttribute('aria-expanded') !== 'true');
@@ -1030,6 +1090,11 @@ function getLangForPage() {
       }
       origin?.remove();
       chat?.removeAttribute('data-mctt-tab-chat');
+      try {
+        const doc = chat?.querySelector('iframe')?.contentDocument;
+        doc?.documentElement?.removeAttribute('data-mctt-chat-theme');
+        doc?.documentElement?.removeAttribute('data-mctt-chat-glass');
+      } catch (_) {}
       panel?.removeAttribute('data-mctt-chat-source');
       teaser?.removeAttribute('data-mctt-chat-teaser');
       status?.remove();
@@ -1039,19 +1104,69 @@ function getLangForPage() {
     };
 
     const findLiveChatTeaser = flexy => {
-      const metadata = flexy.querySelector('ytd-watch-metadata');
-      if (!metadata) return null;
-      const known = metadata.querySelector(livePreviewSelector) ||
-        flexy.querySelector(`#below :is(${livePreviewSelector})`);
+      const scope = flexy.querySelector('#below') || flexy.querySelector('ytd-watch-metadata');
+      if (!scope) return null;
+      const headings = scope.querySelectorAll('yt-carousel-title-view-model h2');
+      for (const heading of headings) {
+        if (!/^live\s+chat$/i.test(heading.textContent.trim())) continue;
+        const title = heading.closest('yt-carousel-title-view-model');
+        for (let card = title.parentElement; card && card !== scope; card = card.parentElement) {
+          if (card.matches('#bottom-row, ytd-watch-metadata, #description') ||
+              card.querySelector('#description, ytd-watch-info-text, ' + liveChatSelector)) break;
+          if (card.parentElement?.id === 'bottom-row') return card;
+          if (/join the conversation|open panel/i.test(card.textContent) ||
+              [...card.querySelectorAll('button, [role="button"]')].some(control => /open panel|open live chat|show chat/i.test(control.getAttribute('aria-label') || ''))) return card;
+        }
+      }
+      const known = scope.querySelector(livePreviewSelector);
       if (known && !known.querySelector(liveChatSelector)) return known;
-      const row = metadata.querySelector('#bottom-row');
-      if (!row) return null;
-      // Older English layouts expose the card as a generic renderer.
-      return [...row.children].find(node => !node.matches('#description') &&
+      const row = scope.querySelector('#bottom-row');
+      return [...(row?.children || [])].find(node => !node.matches('#description') &&
         !node.querySelector('#description, ytd-watch-info-text') &&
         /\blive chat\b/i.test(node.textContent) &&
         /\bjoin the conversation\b|\bopen panel\b/i.test(node.textContent)) || null;
     };
+
+    const chatFrameListeners = new WeakSet();
+    const applyChatTheme = iframe => {
+      if (!iframe.closest('[data-mctt-tab-chat]')) return;
+      try {
+        const doc = iframe.contentDocument;
+        if (!doc?.documentElement || !/^\/live_chat(?:\/|$)/.test(doc.location.pathname)) return;
+        doc.documentElement.setAttribute('data-mctt-chat-theme', '');
+        doc.documentElement.toggleAttribute('data-mctt-chat-glass', document.documentElement.hasAttribute('data-mctt-glass'));
+        if (doc.getElementById('mctt-embedded-chat')) return;
+        const style = doc.createElement('style');
+        style.id = 'mctt-embedded-chat';
+        style.textContent = `
+          html[data-mctt-chat-theme], html[data-mctt-chat-theme] body { margin: 0; height: 100%; background: transparent !important; }
+          html[data-mctt-chat-theme] yt-live-chat-renderer {
+            height: 100%; min-height: 0; box-sizing: border-box; background: transparent !important;
+            --yt-live-chat-background-color: transparent;
+            --yt-live-chat-secondary-background-color: transparent;
+            --yt-live-chat-header-background-color: transparent;
+            --yt-live-chat-action-panel-background-color: transparent;
+          }
+          html[data-mctt-chat-theme] :is(yt-live-chat-header-renderer, yt-live-chat-item-list-renderer,
+            yt-live-chat-renderer #contents, yt-live-chat-renderer #item-scroller, yt-live-chat-renderer #chat-messages,
+            yt-live-chat-renderer #input-panel, yt-live-chat-message-input-renderer) { background: transparent !important; }
+          html[data-mctt-chat-theme] :is(yt-live-chat-header-renderer, yt-live-chat-renderer #input-panel) { padding-inline: 8px; }
+          html[data-mctt-chat-glass] :is(yt-live-chat-header-renderer, yt-live-chat-renderer #input-panel) {
+            background: color-mix(in srgb, currentColor 5%, transparent) !important;
+          }
+        `;
+        (doc.head || doc.documentElement).append(style);
+      } catch (_) { /* A sandboxed or cross-origin chat still uses the rounded outer panel. */ }
+    };
+    function bindChatTheme(chat) {
+      const iframe = chat.querySelector('iframe#chatframe, iframe');
+      if (!iframe) return;
+      if (!chatFrameListeners.has(iframe)) {
+        chatFrameListeners.add(iframe);
+        iframe.addEventListener('load', () => applyChatTheme(iframe));
+      }
+      applyChatTheme(iframe);
+    }
 
     const syncLiveTab = () => {
       const flexy = elements.flexy;
@@ -1087,7 +1202,10 @@ function getLangForPage() {
         state.teaser = teaser;
         teaser?.setAttribute('data-mctt-chat-teaser', '');
       }
-      if (newLive) aoChatAttrChangeFn(lockSet['aoChatAttrAsyncLock']).catch(console.warn);
+      if (newLive) {
+        aoChatAttrChangeFn(lockSet['aoChatAttrAsyncLock']).catch(console.warn);
+        schedulePills();
+      }
       const selected = button.classList.contains('active');
       if (!selected) { state.openedTeaser = null; return; }
       let chat = slot.querySelector(liveChatSelector) || [...flexy.querySelectorAll(liveChatSelector)]
@@ -1121,6 +1239,7 @@ function getLangForPage() {
         moveLiveChat(slot, chat);
         if (state.panel) updateEgmPanels(lockSet['updateEgmPanelsLock']).catch(console.warn);
       }
+      bindChatTheme(chat);
       if (chat.hasAttribute('collapsed')) {
         const controller = insp(chat);
         if (controller?.isHiddenByUser === true) controller.isHiddenByUser = false;
@@ -1135,7 +1254,9 @@ function getLangForPage() {
       if (records.some(({ target, type, addedNodes }) => {
         const node = target.nodeType === 1 ? target : target.parentElement;
         if (!node) return false;
-        if (node.matches('ytd-watch-flexy') || node.closest('ytd-watch-metadata, #material-tabs, ytd-watch-info-text, ytd-live-chat-frame')) return true;
+        if (node.matches('ytd-watch-flexy') || node.closest('ytd-watch-metadata, #material-tabs, ytd-watch-info-text, ytd-live-chat-frame, #below yt-carousel-title-view-model')) return true;
+        if (type === 'childList' && node.closest('ytd-watch-flexy #below') &&
+            [...addedNodes].some(el => el.nodeType === 1 && (el.matches('yt-carousel-title-view-model, button, [role=button]') || el.querySelector('yt-carousel-title-view-model')))) return true;
         return type === 'childList' && (node.closest('ytd-watch-flexy #panels') ||
           [...addedNodes].some(el => el.nodeType === 1 && (el.matches('ytd-watch-flexy, #right-tabs, ytd-live-chat-frame') || el.querySelector('ytd-watch-flexy, #right-tabs, ytd-live-chat-frame'))));
       })) scheduleLiveTab();
@@ -1144,6 +1265,8 @@ function getLangForPage() {
       attributes: true, attributeFilter: ['class', 'aria-label', 'video-id', 'tyt-tab', 'is-live', 'is-live-now', 'hidden', 'collapsed', 'visibility'] });
     document.addEventListener('yt-navigate-finish', scheduleLiveTab);
     document.addEventListener('yt-page-data-updated', scheduleLiveTab);
+    new MutationObserver(() => { if (liveTabState?.chat) bindChatTheme(liveTabState.chat); })
+      .observe(document.documentElement, { attributes: true, attributeFilter: ['data-mctt-glass'] });
     document.addEventListener('loadedmetadata', scheduleLiveTab, true);
     scheduleLiveTab();
 
@@ -6041,9 +6164,9 @@ const styles = {
   #right-tabs [data-mctt-chat-label] { display: none; }
   ytd-watch-flexy[data-mctt-live-watch] #right-tabs #tab-btn3 {
     display: inline-flex !important; align-items: center; justify-content: center;
-    gap: 6px; opacity: 1; pointer-events: auto;
+    gap: 6px; opacity: 1; pointer-events: auto; font-weight: 400;
   }
-  ytd-watch-flexy[data-mctt-live-watch] #right-tabs #tab-btn3 [data-mctt-chat-label] { display: inline; }
+  ytd-watch-flexy[data-mctt-live-watch] #right-tabs #tab-btn3 [data-mctt-chat-label] { display: inline; font-weight: 400; }
   ytd-watch-flexy[data-mctt-live-watch] #right-tabs #tab-btn3 #tyt-cm-count,
   ytd-watch-flexy[data-mctt-live-watch] #tab-comments > :not([data-mctt-tab-chat]):not([data-mctt-chat-status]),
   ytd-watch-flexy[data-mctt-live-watch] [data-mctt-chat-teaser],
@@ -6052,16 +6175,33 @@ const styles = {
   ytd-watch-flexy[data-mctt-live-watch] #tab-comments [data-mctt-tab-chat] > #show-hide-button {
     display: none !important;
   }
+  ytd-watch-flexy[data-mctt-live-watch][tyt-tab="#tab-comments"] #right-tabs .tab-content {
+    min-height: 0; min-width: 0; overflow: hidden; border-radius: 20px;
+  }
   ytd-watch-flexy[data-mctt-live-watch][tyt-tab="#tab-comments"] #right-tabs #tab-comments {
-    position: relative; overflow: hidden; min-inline-size: 0;
+    display: flex; flex-direction: column; position: relative; overflow: hidden;
+    flex: 1 1 auto; min-inline-size: 0; min-block-size: 0; block-size: auto;
+    contain: none; padding: 0; border-radius: inherit;
   }
   ytd-watch-flexy[data-mctt-live-watch] #right-tabs #tab-comments > ytd-live-chat-frame[data-mctt-tab-chat] {
-    display: flex !important; flex-direction: column; box-sizing: border-box;
+    display: flex !important; flex-direction: column; flex: 1 1 auto; box-sizing: border-box;
     width: 100% !important; min-inline-size: 0; margin: 0 !important;
-    height: clamp(280px, 60vh, 640px) !important; min-height: 0 !important;
-    max-height: none !important; border: 0 !important; border-radius: 0 !important;
-    background: var(--mctt-panel);
+    height: auto !important; min-height: 0 !important; max-height: none !important;
+    border: 0 !important; border-radius: inherit !important; overflow: hidden;
+    background: transparent !important; --yt-live-chat-background-color: transparent;
   }
+  ytd-watch-flexy[data-mctt-live-watch] #right-tabs #tab-comments:has(> [data-mctt-tab-chat]) {
+    min-block-size: min(440px, 60vh);
+  }
+  #right-tabs [data-mctt-tab-chat] #chatframe {
+    display: block; flex: 1 1 auto; width: 100% !important; min-height: 0;
+    height: 100% !important; border: 0; background: transparent;
+  }
+  #right-tabs [data-mctt-tab-chat] #chatframe-container {
+    display: flex; flex: 1 1 auto; min-height: 0;
+  }
+  ytd-watch-flexy[tyt-tab][hide-default-text-inline-expander] #bottom-row #description
+    ytd-watch-info-text[data-mctt-pill]:not([data-mctt-pill-expandable]) { cursor: default; }
   #right-tabs [data-mctt-chat-status] { padding: 18px; color: var(--mctt-muted); }
   ytd-watch-flexy[data-mctt-live-watch][tyt-tab] ytd-watch-metadata #bottom-row
     :is(#description, #description-inner):has(ytd-watch-info-text[data-mctt-pill]) {
@@ -6071,7 +6211,7 @@ const styles = {
   ytd-watch-flexy[data-mctt-live-watch][tyt-tab][hide-default-text-inline-expander] #bottom-row #description
     ytd-watch-info-text[data-mctt-pill] { border-radius: 18px !important; }
   ytd-watch-flexy[data-mctt-live-watch][tyt-tab][hide-default-text-inline-expander] #bottom-row #description
-    ytd-watch-info-text[data-mctt-pill][aria-expanded="true"] { width: 100% !important; inline-size: 100% !important; }
+    ytd-watch-info-text[data-mctt-pill][aria-expanded="true"]:not([data-mctt-pill-probing]) { width: 100% !important; inline-size: 100% !important; }
   ytd-watch-flexy[tyt-tab] ytd-watch-metadata :is(like-button-view-model, dislike-button-view-model,
     #segmented-like-button, #segmented-dislike-button, #segmented-like-button-v2, #segmented-dislike-button-v2)
     :is(tp-yt-paper-tooltip, yt-tooltip, .yt-spec-button-shape-next__button-text-content) { text-transform: capitalize; }
@@ -6196,6 +6336,7 @@ const mcttTweaks = [
   ['glassEffect', 'data-mctt-glass', 'Glass Effect'],
   ['hideCreate', 'data-mctt-hide-create', "Hide 'Create' Button"],
   ['hidePlayerInfo', 'data-mctt-hide-player-info', "Hide 'I' Info Button in Video Player"],
+  ['hidePlayerProducts', 'data-mctt-hide-player-products', 'Disable Product Advertisements in Video Player'],
   ['hideMembership', 'data-mctt-hide-membership', 'Hide YouTube Membership Channel Sign Up Buttons']
 ];
 const mcttResources = [
@@ -6283,7 +6424,7 @@ GM_registerMenuCommand('Modern Clean Tabbed Tube: Settings', () => {
     <dialog aria-labelledby="mctt-title">
       <form>
         <h2 id="mctt-title">Modern Clean Tabbed Tube</h2>
-        <p>By xXSalamanderXx · v3.1.0</p>
+        <p>By xXSalamanderXx · v3.1.1</p>
         <label for="mctt-choice">Default tab on new videos</label>
         <select id="mctt-choice" aria-describedby="mctt-help"></select>
         <p id="mctt-help">Choose 'None' to start with all tabs closed. Changes take effect on next page load.</p>
@@ -6591,6 +6732,23 @@ GM_registerMenuCommand('Modern Clean Tabbed Tube: Settings', () => {
     html[data-mctt-hide-player-info] .html5-video-player :is(.ytp-cards-button, button:has(.ytp-cards-button-icon), [role="button"]:has(.ytp-cards-button-icon), .ytp-cards-button-icon) {
       display: none !important;
     }
+
+    /* Hide shoppable player surfaces; leave regular info cards and playback ads alone. */
+    html[data-mctt-hide-player-products] .html5-video-player :is(
+      .ytp-product-overlay, .ytp-shopping-overlay, .ytp-shopping-button,
+      .ytp-product-button, .ytp-product-card, .ytp-product-shelf, .ytp-merch-button, .ytp-merch-shelf,
+      .ytp-featured-products, .ytp-shoppable-ad-overlay,
+      [class*="ytp-shopping-"], [class*="ytp-product-"], [class*="ytp-shoppable-"],
+      a[href*="/shopping/"], a[href*="/shopping?"], a[href*="shopping.youtube.com/"],
+      :is(button, [role="button"], .ytp-cards-teaser, .ytp-suggested-action):is(
+        [aria-label^="Shop product" i], [aria-label^="View product" i],
+        [aria-label^="Featured product" i], [aria-label^="Shop this video" i]
+      ),
+      :is(.ytp-cards-teaser, .ytp-suggested-action):has(:is(a, button, [role="button"]):is(
+        [href*="/shopping/"], [href*="shopping.youtube.com/"],
+        [aria-label^="View product" i], [aria-label^="Shop product" i], [aria-label^="Shop this video" i]
+      ))
+    ) { display: none !important; }
 
     html[data-mctt-hide-membership] :is(
       ytd-video-owner-renderer > #sponsor-button,
