@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YOUTUBE-Modern-Clean-Tabbed-Tube
 // @namespace    https://github.com/xXSalamanderXx/Salamander-Userscripts
-// @version      3.0.8
+// @version      3.1.0
 // @description  Rounded YouTube tabs with a configurable default panel.
 // @updateURL    https://raw.githubusercontent.com/xXSalamanderXx/Salamander-Userscripts/main/YOUTUBE-Modern-Clean-Tabbed-Tube.user.js
 // @downloadURL  https://raw.githubusercontent.com/xXSalamanderXx/Salamander-Userscripts/main/YOUTUBE-Modern-Clean-Tabbed-Tube.user.js
@@ -700,6 +700,11 @@ function getLangForPage() {
       // console.log(1882, chatElm, ytdFlexyElm)
       if (chatElm && ytdFlexyElm) {
 
+        if (ytdFlexyElm.hasAttribute('data-mctt-live-watch')) {
+          ytdFlexyElm.removeAttribute000('tyt-chat-collapsed');
+          ytdFlexyElm.removeAttribute000('tyt-chat');
+          return;
+        }
         const isChatCollapsed = chatElm.hasAttribute000('collapsed');
         if (isChatCollapsed) {
 
@@ -945,14 +950,15 @@ function getLangForPage() {
           cancelDefault();
           return;
         }
-        if (btn.classList.contains('tab-btn-hidden') ||
-            (pref === 'comments' && flexy.hasAttribute('tyt-comment-disabled'))) return;
+        const liveChat = pref === 'comments' && flexy.hasAttribute('data-mctt-live-watch');
+        if (!liveChat && (btn.classList.contains('tab-btn-hidden') ||
+            (pref === 'comments' && flexy.hasAttribute('tyt-comment-disabled')))) return;
         cancelDefault();
         switchToTab(btn);
       };
       const observer = new MutationObserver(tryOpen);
       observer.observe(btn, {attributes:true, attributeFilter:['class']});
-      observer.observe(flexy, {attributes:true, attributeFilter:['tyt-comment-disabled']});
+      observer.observe(flexy, {attributes:true, attributeFilter:['tyt-comment-disabled','data-mctt-live-watch']});
       const timer = setTimeout(() => cancelDefault(), 12000);
       cancelDefault = () => {
         observer.disconnect();
@@ -962,7 +968,187 @@ function getLangForPage() {
       tryOpen();
     };
 
+
+    // Live watch pages reuse the Comments slot, but retain YouTube's real chat iframe.
+    const liveChatSelector = 'ytd-live-chat-frame#chat, ytd-live-chat-frame:has(iframe#chatframe)';
+    const livePreviewSelector = 'ytd-live-chat-entry-point-renderer, yt-live-chat-entry-point-view-model, ytd-live-chat-preview-renderer, yt-live-chat-preview-view-model, ytd-live-chat-available-renderer, #live-chat-entry-point, #live-chat-preview, #live-chat-teaser';
+    const livePanelSelector = 'ytd-engagement-panel-section-list-renderer';
+    let liveTabState = null;
+    let liveTabFrame = 0;
+
+    const moveLiveChat = (parent, node, before = null) => {
+      const rearranging = inPageRearrange;
+      inPageRearrange = true;
+      try {
+        if (typeof parent.moveBefore === 'function' && parent.isConnected && node.isConnected) {
+          try { parent.moveBefore(node, before); return; } catch (_) {}
+        }
+        parent.insertBefore(node, before);
+      } finally { inPageRearrange = rearranging; }
+    };
+
+    const metadataTitle = value => value
+      .replace(/(\d)[\s\u00a0]*(?=watching\s+now\b)/gi, '$1 ')
+      .replace(/\bwatching\s+now\b/gi, 'Watching Now')
+      .replace(/\bstarted\s+streaming\b/gi, 'Started Streaming')
+      .replace(/\b(streamed live|streamed|premiered|scheduled for|views?|dislikes?|likes?|seconds?|minutes?|hours?|days?|weeks?|months?|years?|ago|at)\b/gi,
+        word => word.replace(/\b[a-z]/gi, letter => letter.toUpperCase()));
+
+    const formatWatchMetadata = flexy => {
+      for (const root of flexy.querySelectorAll('ytd-watch-info-text :is(#view-count, #date-text)')) {
+        const count = root.id === 'view-count';
+        const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+        for (let node; (node = walker.nextNode());) {
+          if (node.parentElement.closest('yt-animated-rolling-number, script, style, a, [role="link"], tp-yt-paper-tooltip')) continue;
+          let text = metadataTitle(node.data);
+          if (count) {
+            // A standalone label follows the rolling-number renderer, not a text digit.
+            if (/^[\s\u00a0]*Watching Now\b/.test(text) && root.querySelector('yt-animated-rolling-number')) {
+              text = text.replace(/^[\s\u00a0]*Watching Now\b/, '\u00a0Watching Now');
+            }
+          }
+          if (text !== node.data) node.data = text;
+        }
+      }
+      // Some layouts put the count tooltip on the action rather than on its label.
+      for (const action of flexy.querySelectorAll('ytd-watch-metadata :is(like-button-view-model, dislike-button-view-model, #segmented-like-button, #segmented-dislike-button, #segmented-like-button-v2, #segmented-dislike-button-v2) [aria-label]')) {
+        const label = action.getAttribute('aria-label');
+        const next = label.replace(/\b(dislikes?|likes?|liked|disliked)\b/gi, word => word[0].toUpperCase() + word.slice(1));
+        if (label !== next) action.setAttribute('aria-label', next);
+      }
+    };
+
+    const releaseLiveTab = () => {
+      const state = liveTabState;
+      if (!state) return;
+      liveTabState = null;
+      const { flexy, chat, origin, parent, panel, teaser, status } = state;
+      if (chat?.hasAttribute('data-mctt-tab-chat') && chat.parentNode?.id === 'tab-comments') {
+        if (origin?.parentNode?.isConnected) moveLiveChat(origin.parentNode, chat, origin);
+        else if (parent?.isConnected) moveLiveChat(parent, chat);
+        else chat.remove();
+      }
+      origin?.remove();
+      chat?.removeAttribute('data-mctt-tab-chat');
+      panel?.removeAttribute('data-mctt-chat-source');
+      teaser?.removeAttribute('data-mctt-chat-teaser');
+      status?.remove();
+      flexy.removeAttribute('data-mctt-live-watch');
+      aoChatAttrChangeFn(lockSet['aoChatAttrAsyncLock']).catch(console.warn);
+      updateEgmPanels(lockSet['updateEgmPanelsLock']).catch(console.warn);
+    };
+
+    const findLiveChatTeaser = flexy => {
+      const metadata = flexy.querySelector('ytd-watch-metadata');
+      if (!metadata) return null;
+      const known = metadata.querySelector(livePreviewSelector) ||
+        flexy.querySelector(`#below :is(${livePreviewSelector})`);
+      if (known && !known.querySelector(liveChatSelector)) return known;
+      const row = metadata.querySelector('#bottom-row');
+      if (!row) return null;
+      // Older English layouts expose the card as a generic renderer.
+      return [...row.children].find(node => !node.matches('#description') &&
+        !node.querySelector('#description, ytd-watch-info-text') &&
+        /\blive chat\b/i.test(node.textContent) &&
+        /\bjoin the conversation\b|\bopen panel\b/i.test(node.textContent)) || null;
+    };
+
+    const syncLiveTab = () => {
+      const flexy = elements.flexy;
+      const video = new URLSearchParams(location.search).get('v');
+      if (liveTabState && (liveTabState.flexy !== flexy || liveTabState.video !== video || location.pathname !== '/watch')) releaseLiveTab();
+      if (!flexy?.isConnected || !video || location.pathname !== '/watch' || !flexy.matches('[tyt-tab]')) return;
+      const pageVideo = flexy.getAttribute('video-id');
+      if (pageVideo && pageVideo !== video) return;
+      formatWatchMetadata(flexy);
+      const slot = flexy.querySelector('#right-tabs #tab-comments');
+      const button = flexy.querySelector('#right-tabs #tab-btn3');
+      if (!slot || !button) return;
+      const player = flexy.querySelector('#movie_player');
+      let details;
+      try { details = player?.getPlayerResponse?.()?.videoDetails; } catch (_) {}
+      const currentDetails = details?.videoId === video ? details : null;
+      const nativeLive = flexy.hasAttribute('is-live') || flexy.hasAttribute('is-live-now') ||
+        [...flexy.querySelectorAll('ytd-watch-info-text #view-count')].some(node => !node.closest('[hidden]') && /watching\s+now/i.test(node.textContent));
+      if (!(currentDetails?.isLive === true || (currentDetails?.isLive !== false && nativeLive) ||
+          flexy.hasAttribute('is-live-now'))) { releaseLiveTab(); return; }
+      const state = liveTabState ||= { flexy, video };
+      const newLive = !flexy.hasAttribute('data-mctt-live-watch');
+      if (newLive) flexy.setAttribute('data-mctt-live-watch', '');
+      if (!button.querySelector('[data-mctt-chat-label]')) {
+        const label = document.createElement('span');
+        label.setAttribute('data-mctt-chat-label', '');
+        label.textContent = 'Chat';
+        button.querySelector('#tyt-cm-count')?.after(label);
+      }
+      const teaser = findLiveChatTeaser(flexy);
+      if (teaser !== state.teaser) {
+        state.teaser?.removeAttribute('data-mctt-chat-teaser');
+        state.teaser = teaser;
+        teaser?.setAttribute('data-mctt-chat-teaser', '');
+      }
+      if (newLive) aoChatAttrChangeFn(lockSet['aoChatAttrAsyncLock']).catch(console.warn);
+      const selected = button.classList.contains('active');
+      if (!selected) { state.openedTeaser = null; return; }
+      let chat = slot.querySelector(liveChatSelector) || [...flexy.querySelectorAll(liveChatSelector)]
+        .find(node => !node.closest('noscript') && !node.closest('[hidden]')) || flexy.querySelector(liveChatSelector);
+      if (!chat) {
+        if (!state.status?.isConnected) {
+          state.status = document.createElement('div');
+          state.status.setAttribute('data-mctt-chat-status', '');
+          state.status.setAttribute('role', 'status');
+          state.status.textContent = 'Live Chat Is Unavailable';
+          slot.append(state.status);
+        }
+        if (teaser && state.openedTeaser !== teaser) {
+          const controls = [...teaser.querySelectorAll('button, [role="button"]')];
+          const open = controls.find(node => /open panel|open live chat|show chat/i.test(`${node.textContent} ${node.getAttribute('aria-label') || ''}`)) || (controls.length === 1 ? controls[0] : null);
+          if (open) { state.openedTeaser = teaser; open.click(); }
+        }
+        return;
+      }
+      state.status?.remove();
+      if (chat !== state.chat) {
+        state.origin?.remove();
+        state.panel?.removeAttribute('data-mctt-chat-source');
+        state.chat = chat;
+        state.parent = chat.parentNode;
+        state.origin = document.createComment('mctt live chat origin');
+        state.parent.insertBefore(state.origin, chat);
+        state.panel = chat.closest(livePanelSelector);
+        state.panel?.setAttribute('data-mctt-chat-source', '');
+        chat.setAttribute('data-mctt-tab-chat', '');
+        moveLiveChat(slot, chat);
+        if (state.panel) updateEgmPanels(lockSet['updateEgmPanelsLock']).catch(console.warn);
+      }
+      if (chat.hasAttribute('collapsed')) {
+        const controller = insp(chat);
+        if (controller?.isHiddenByUser === true) controller.isHiddenByUser = false;
+        ytBtnExpandChat(chat);
+      }
+    };
+
+    const scheduleLiveTab = () => {
+      if (!liveTabFrame) liveTabFrame = requestAnimationFrame(() => { liveTabFrame = 0; syncLiveTab(); });
+    };
+    const watchLiveChanges = new MutationObserver(records => {
+      if (records.some(({ target, type, addedNodes }) => {
+        const node = target.nodeType === 1 ? target : target.parentElement;
+        if (!node) return false;
+        if (node.matches('ytd-watch-flexy') || node.closest('ytd-watch-metadata, #material-tabs, ytd-watch-info-text, ytd-live-chat-frame')) return true;
+        return type === 'childList' && (node.closest('ytd-watch-flexy #panels') ||
+          [...addedNodes].some(el => el.nodeType === 1 && (el.matches('ytd-watch-flexy, #right-tabs, ytd-live-chat-frame') || el.querySelector('ytd-watch-flexy, #right-tabs, ytd-live-chat-frame'))));
+      })) scheduleLiveTab();
+    });
+    watchLiveChanges.observe(document.documentElement, { subtree: true, childList: true, characterData: true,
+      attributes: true, attributeFilter: ['class', 'aria-label', 'video-id', 'tyt-tab', 'is-live', 'is-live-now', 'hidden', 'collapsed', 'visibility'] });
+    document.addEventListener('yt-navigate-finish', scheduleLiveTab);
+    document.addEventListener('yt-page-data-updated', scheduleLiveTab);
+    document.addEventListener('loadedmetadata', scheduleLiveTab, true);
+    scheduleLiveTab();
+
     const switchToTab = (activeLink) => {
+      scheduleLiveTab();
 
       if (typeof activeLink === 'string') {
         activeLink = document.querySelector(`a[tyt-tab-content="${activeLink}"]`) || null;
@@ -1085,8 +1271,9 @@ function getLangForPage() {
       return j >= 0 ? elements[j] : null;
     }
 
-    function ytBtnExpandChat() {
-      const dom = getSuitableElement('ytd-live-chat-frame#chat');
+    function ytBtnExpandChat(tabChat) {
+      if (!tabChat && elements.flexy?.hasAttribute('data-mctt-live-watch')) return;
+      const dom = tabChat || getSuitableElement('ytd-live-chat-frame#chat');
       const cnt = insp(dom);
       if (cnt && typeof cnt.collapsed === "boolean") {
         if (typeof cnt.setCollapsedState === "function") {
@@ -1104,7 +1291,7 @@ function getLangForPage() {
           cnt.collapsed = false;
         }
       }
-      let button = document.querySelector('ytd-live-chat-frame#chat[collapsed] > .ytd-live-chat-frame#show-hide-button')
+      let button = tabChat ? tabChat.querySelector('#show-hide-button') : document.querySelector('ytd-live-chat-frame#chat[collapsed] > .ytd-live-chat-frame#show-hide-button');
       if (button) {
         button =
           button.querySelector000('div.yt-spec-touch-feedback-shape') ||
@@ -1114,6 +1301,7 @@ function getLangForPage() {
     }
 
     function ytBtnCollapseChat() {
+      if (elements.flexy?.hasAttribute('data-mctt-live-watch')) return;
       const dom = getSuitableElement('ytd-live-chat-frame#chat');
       const cnt = insp(dom);
       if (cnt && typeof cnt.collapsed === "boolean") {
@@ -1262,6 +1450,8 @@ function getLangForPage() {
       for (const panelElm of document.querySelectorAll(
         `ytd-watch-flexy[tyt-tab] #panels.ytd-watch-flexy ytd-engagement-panel-section-list-renderer[target-id][visibility]:not([hidden])`
       )) {
+        if (panelElm.hasAttribute('data-mctt-chat-source') ||
+            (panelElm.closest('ytd-watch-flexy[data-mctt-live-watch]') && panelElm.querySelector(liveChatSelector))) continue;
         if (panelElm.getAttribute('visibility') == "ENGAGEMENT_PANEL_VISIBILITY_EXPANDED" && !panelElm.closest('[hidden]')) {
           const pid = getPanelIdentifier(panelElm);
           actions.push({
@@ -1596,7 +1786,7 @@ function getLangForPage() {
       if (secondaryWrapper) {
         const secondaryInner = secondaryWrapper.parentNode;
 
-        const chatContainer = document.querySelector('#columns.style-scope.ytd-watch-flexy [tyt-chat-container]');
+        const chatContainer = document.querySelector('#columns.style-scope.ytd-watch-flexy:not([data-mctt-live-watch]) [tyt-chat-container]');
         if (secondaryInner.firstChild !== secondaryInner.lastChild || (chatContainer && !chatContainer.closest('secondary-wrapper'))) {
           // console.log(38381)
           let w = [];
@@ -1671,7 +1861,8 @@ function getLangForPage() {
       let newVisiblePanels = [];
       let newHiddenPanels = [];
       let allVisiblePanels = [];
-      for (const panelElm of document.querySelectorAll('[tyt-egm-panel][target-id][visibility]')) {
+      for (const panelElm of document.querySelectorAll('[tyt-egm-panel][target-id][visibility]:not([data-mctt-chat-source])')) {
+        if (ytdFlexyElm.hasAttribute('data-mctt-live-watch') && panelElm.querySelector(liveChatSelector)) continue;
         const visibility = panelElm.getAttribute000('visibility');
 
         if (visibility === 'ENGAGEMENT_PANEL_VISIBILITY_HIDDEN' || panelElm.closest('[hidden]')) {
@@ -4487,7 +4678,7 @@ function getLangForPage() {
             // button to collapse its column. This restores vertical space
             // for the AI panel instead of leaving it squashed.
             const expandedPanel = document.querySelector(
-              'ytd-watch-flexy[tyt-tab] ytd-engagement-panel-section-list-renderer[visibility="ENGAGEMENT_PANEL_VISIBILITY_EXPANDED"]'
+              'ytd-watch-flexy[tyt-tab] ytd-engagement-panel-section-list-renderer[visibility="ENGAGEMENT_PANEL_VISIBILITY_EXPANDED"]:not([data-mctt-chat-source])'
             );
             if (expandedPanel) {
               switchToTab(null);
@@ -5011,7 +5202,7 @@ const styles = {
   ytd-watch-flexy #right-tabs .tab-btn {
       --tabview-btn-txt-ml: 8px;
   }
-  ytd-watch-flexy[tyt-comment-disabled] #right-tabs .tab-btn[tyt-tab-content="#tab-comments"] {
+  ytd-watch-flexy[tyt-comment-disabled]:not([data-mctt-live-watch]) #right-tabs .tab-btn[tyt-tab-content="#tab-comments"] {
       --tabview-btn-txt-ml: 0px;
   }
 
@@ -5053,12 +5244,12 @@ const styles = {
       display: none;
   }
 
-  ytd-watch-flexy[tyt-comment-disabled] #right-tabs .tab-btn[tyt-tab-content="#tab-comments"],
-  ytd-watch-flexy[tyt-comment-disabled] #right-tabs .tab-btn[tyt-tab-content="#tab-comments"]:hover {
+  ytd-watch-flexy[tyt-comment-disabled]:not([data-mctt-live-watch]) #right-tabs .tab-btn[tyt-tab-content="#tab-comments"],
+  ytd-watch-flexy[tyt-comment-disabled]:not([data-mctt-live-watch]) #right-tabs .tab-btn[tyt-tab-content="#tab-comments"]:hover {
       --tyt-tab-btn-color: var(--yt-sys-color-baseline--text-disabled, var(--yt-spec-text-disabled));
   }
 
-  ytd-watch-flexy[tyt-comment-disabled] #right-tabs .tab-btn[tyt-tab-content="#tab-comments"] span#tyt-cm-count:empty{
+  ytd-watch-flexy[tyt-comment-disabled]:not([data-mctt-live-watch]) #right-tabs .tab-btn[tyt-tab-content="#tab-comments"] span#tyt-cm-count:empty{
     display:none;
   }
 
@@ -5819,7 +6010,7 @@ const styles = {
   }
   ytd-watch-flexy[tyt-tab] #right-tabs a.tab-btn[tyt-tab-content]:active { background: var(--mctt-pressed); color: var(--mctt-selected-text); }
   ytd-watch-flexy[tyt-tab] #right-tabs a.tab-btn[tyt-tab-content]:focus-visible { outline: 2px solid currentColor; outline-offset: -4px; }
-  ytd-watch-flexy[tyt-tab][tyt-comment-disabled] #right-tabs a.tab-btn[tyt-tab-content="#tab-comments"] { opacity: .65; }
+  ytd-watch-flexy[tyt-tab][tyt-comment-disabled]:not([data-mctt-live-watch]) #right-tabs a.tab-btn[tyt-tab-content="#tab-comments"] { opacity: .65; }
   ytd-watch-flexy[tyt-tab] #tab-info #collapse.button.ytd-text-inline-expander { border-radius: 999px; }
 
   ytd-watch-flexy[tyt-tab][hide-default-text-inline-expander] ytd-watch-metadata #bottom-row #description.ytd-watch-metadata {
@@ -5844,6 +6035,46 @@ const styles = {
   ytd-watch-flexy[tyt-tab] ytd-watch-info-text #info-container:has(#view-count):has(#date-text) { column-gap: 6px; flex-wrap: wrap; }
 
 
+
+
+  /* Keep the native chat controls and viewport inside the themed tab panel. */
+  #right-tabs [data-mctt-chat-label] { display: none; }
+  ytd-watch-flexy[data-mctt-live-watch] #right-tabs #tab-btn3 {
+    display: inline-flex !important; align-items: center; justify-content: center;
+    gap: 6px; opacity: 1; pointer-events: auto;
+  }
+  ytd-watch-flexy[data-mctt-live-watch] #right-tabs #tab-btn3 [data-mctt-chat-label] { display: inline; }
+  ytd-watch-flexy[data-mctt-live-watch] #right-tabs #tab-btn3 #tyt-cm-count,
+  ytd-watch-flexy[data-mctt-live-watch] #tab-comments > :not([data-mctt-tab-chat]):not([data-mctt-chat-status]),
+  ytd-watch-flexy[data-mctt-live-watch] [data-mctt-chat-teaser],
+  ytd-watch-flexy[data-mctt-live-watch] [data-mctt-chat-source],
+  ytd-watch-flexy[data-mctt-live-watch] ytd-live-chat-frame:not([data-mctt-tab-chat]),
+  ytd-watch-flexy[data-mctt-live-watch] #tab-comments [data-mctt-tab-chat] > #show-hide-button {
+    display: none !important;
+  }
+  ytd-watch-flexy[data-mctt-live-watch][tyt-tab="#tab-comments"] #right-tabs #tab-comments {
+    position: relative; overflow: hidden; min-inline-size: 0;
+  }
+  ytd-watch-flexy[data-mctt-live-watch] #right-tabs #tab-comments > ytd-live-chat-frame[data-mctt-tab-chat] {
+    display: flex !important; flex-direction: column; box-sizing: border-box;
+    width: 100% !important; min-inline-size: 0; margin: 0 !important;
+    height: clamp(280px, 60vh, 640px) !important; min-height: 0 !important;
+    max-height: none !important; border: 0 !important; border-radius: 0 !important;
+    background: var(--mctt-panel);
+  }
+  #right-tabs [data-mctt-chat-status] { padding: 18px; color: var(--mctt-muted); }
+  ytd-watch-flexy[data-mctt-live-watch][tyt-tab] ytd-watch-metadata #bottom-row
+    :is(#description, #description-inner):has(ytd-watch-info-text[data-mctt-pill]) {
+    flex: 1 1 100% !important; width: 100% !important; inline-size: 100% !important;
+    min-inline-size: 0 !important; max-inline-size: 100% !important; box-sizing: border-box;
+  }
+  ytd-watch-flexy[data-mctt-live-watch][tyt-tab][hide-default-text-inline-expander] #bottom-row #description
+    ytd-watch-info-text[data-mctt-pill] { border-radius: 18px !important; }
+  ytd-watch-flexy[data-mctt-live-watch][tyt-tab][hide-default-text-inline-expander] #bottom-row #description
+    ytd-watch-info-text[data-mctt-pill][aria-expanded="true"] { width: 100% !important; inline-size: 100% !important; }
+  ytd-watch-flexy[tyt-tab] ytd-watch-metadata :is(like-button-view-model, dislike-button-view-model,
+    #segmented-like-button, #segmented-dislike-button, #segmented-like-button-v2, #segmented-dislike-button-v2)
+    :is(tp-yt-paper-tooltip, yt-tooltip, .yt-spec-button-shape-next__button-text-content) { text-transform: capitalize; }
 
   /* Keep the old description preview fade out of the metadata pill. */
   ytd-watch-flexy[tyt-tab][hide-default-text-inline-expander] #bottom-row #description.ytd-watch-metadata :is(#description-inner, #info-container, #info, ytd-watch-info-text)::before,
@@ -6052,7 +6283,7 @@ GM_registerMenuCommand('Modern Clean Tabbed Tube: Settings', () => {
     <dialog aria-labelledby="mctt-title">
       <form>
         <h2 id="mctt-title">Modern Clean Tabbed Tube</h2>
-        <p>By xXSalamanderXx · v3.0.8</p>
+        <p>By xXSalamanderXx · v3.1.0</p>
         <label for="mctt-choice">Default tab on new videos</label>
         <select id="mctt-choice" aria-describedby="mctt-help"></select>
         <p id="mctt-help">Choose 'None' to start with all tabs closed. Changes take effect on next page load.</p>
