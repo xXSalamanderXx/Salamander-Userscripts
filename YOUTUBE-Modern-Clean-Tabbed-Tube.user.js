@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YOUTUBE-Modern-Clean-Tabbed-Tube
 // @namespace    https://github.com/xXSalamanderXx/Salamander-Userscripts
-// @version      3.1.1
+// @version      3.1.2
 // @description  Rounded YouTube tabs with a configurable default panel.
 // @updateURL    https://raw.githubusercontent.com/xXSalamanderXx/Salamander-Userscripts/main/YOUTUBE-Modern-Clean-Tabbed-Tube.user.js
 // @downloadURL  https://raw.githubusercontent.com/xXSalamanderXx/Salamander-Userscripts/main/YOUTUBE-Modern-Clean-Tabbed-Tube.user.js
@@ -880,6 +880,13 @@ function getLangForPage() {
     pill.toggleAttribute('detailed', expanded);
   };
   const pillChecks = new WeakMap();
+  const pillHashtags = 'a[href^="/hashtag/"], a[href*="youtube.com/hashtag/"], [data-mctt-pill-hashtag]';
+  const markPillHashtags = pill => {
+    for (const link of pill.querySelectorAll('a[href]')) {
+      if (/^#[^\s#]+$/u.test(link.textContent.trim())) link.setAttribute('data-mctt-pill-hashtag', '');
+      else link.removeAttribute('data-mctt-pill-hashtag');
+    }
+  };
   const pillSignature = pill => {
     const walker = document.createTreeWalker(pill, NodeFilter.SHOW_TEXT);
     const text = [];
@@ -902,9 +909,11 @@ function getLangForPage() {
   };
   const checkPill = (pill, video) => {
     const data = insp(pill)?.data;
+    markPillHashtags(pill);
+    const hashtags = [...pill.querySelectorAll(pillHashtags)].map(node => node.textContent.trim()).join(' ');
     const existing = pillChecks.get(pill);
-    if (existing?.video === video && existing.data === data) return;
-    const check = { video, data };
+    if (existing?.video === video && existing.data === data && existing.hashtags === hashtags) return;
+    const check = { video, data, hashtags };
     pillChecks.set(pill, check);
     pill.removeAttribute('role');
     pill.removeAttribute('data-mctt-pill-expandable');
@@ -921,7 +930,7 @@ function getLangForPage() {
     requestAnimationFrame(() => {
       if (pillChecks.get(pill) !== check) return;
       const detailed = pillSignature(pill);
-      const expandable = compact !== detailed || compact !== immediate;
+      const expandable = Boolean(pill.querySelector(pillHashtags)) || compact !== detailed || compact !== immediate;
       setPillExpanded(pill, false);
       pill.removeAttribute('data-mctt-pill-probing');
       if (expandable) {
@@ -951,10 +960,11 @@ function getLangForPage() {
     pillFrame = requestAnimationFrame(() => { pillFrame = 0; preparePills(); });
   };
   new MutationObserver(records => {
-    if (records.some(record => record.type === 'attributes' ||
+    if (records.some(record => record.type === 'attributes' || record.target.parentElement?.closest(pillSelector) ||
+        (record.target instanceof Element && record.target.closest(pillSelector)) ||
         [...record.addedNodes].some(node => node.nodeType === 1 &&
           (node.localName === 'ytd-watch-info-text' || node.querySelector('ytd-watch-info-text'))))) schedulePills();
-  }).observe(document.documentElement, {subtree:true, childList:true, attributes:true, attributeFilter:['hide-default-text-inline-expander','tyt-tab','video-id']});
+  }).observe(document.documentElement, {subtree:true, childList:true, characterData:true, attributes:true, attributeFilter:['hide-default-text-inline-expander','tyt-tab','video-id']});
   document.addEventListener('yt-navigate-finish', schedulePills);
   document.addEventListener('yt-page-data-updated', schedulePills);
   document.addEventListener('loadedmetadata', schedulePills, true);
@@ -1090,6 +1100,7 @@ function getLangForPage() {
       }
       origin?.remove();
       chat?.removeAttribute('data-mctt-tab-chat');
+      chat?.removeAttribute('data-mctt-chat-ready');
       try {
         const doc = chat?.querySelector('iframe')?.contentDocument;
         doc?.documentElement?.removeAttribute('data-mctt-chat-theme');
@@ -1128,6 +1139,32 @@ function getLangForPage() {
     };
 
     const chatFrameListeners = new WeakSet();
+    const isNativeChatUrl = value => {
+      try {
+        const url = new URL(value, location.href);
+        return url.origin === location.origin && /^\/live_chat\/?$/.test(url.pathname);
+      } catch (_) { return false; }
+    };
+    const chatFrameHealth = iframe => {
+      if (!iframe) return 'pending';
+      const src = iframe.getAttribute('src');
+      if (iframe.hasAttribute('srcdoc') || (src && src !== 'about:blank' && !isNativeChatUrl(src))) return 'invalid';
+      try {
+        const doc = iframe.contentDocument;
+        if (!doc) return 'invalid';
+        if (doc.URL === 'about:blank') return 'pending';
+        return isNativeChatUrl(doc.URL) ? 'ready' : 'invalid';
+      } catch (_) { return 'invalid'; }
+    };
+    const showLiveDisabled = (slot, state) => {
+      if (state.status?.isConnected) return;
+      const message = document.createElement('em');
+      message.setAttribute('data-mctt-chat-status', '');
+      message.setAttribute('role', 'status');
+      message.textContent = 'Comments are disabled for this live.';
+      state.status = message;
+      slot.append(message);
+    };
     const applyChatTheme = iframe => {
       if (!iframe.closest('[data-mctt-tab-chat]')) return;
       try {
@@ -1151,6 +1188,9 @@ function getLangForPage() {
             yt-live-chat-renderer #contents, yt-live-chat-renderer #item-scroller, yt-live-chat-renderer #chat-messages,
             yt-live-chat-renderer #input-panel, yt-live-chat-message-input-renderer) { background: transparent !important; }
           html[data-mctt-chat-theme] :is(yt-live-chat-header-renderer, yt-live-chat-renderer #input-panel) { padding-inline: 8px; }
+          html[data-mctt-chat-theme] yt-live-chat-header-renderer :is(#close-button, #dismiss-button,
+            button[aria-label="Close" i], button[aria-label="Close chat" i], button[aria-label="Close live chat" i],
+            [role="button"][aria-label="Close chat" i], [title="Close chat" i]) { display: none !important; }
           html[data-mctt-chat-glass] :is(yt-live-chat-header-renderer, yt-live-chat-renderer #input-panel) {
             background: color-mix(in srgb, currentColor 5%, transparent) !important;
           }
@@ -1163,7 +1203,11 @@ function getLangForPage() {
       if (!iframe) return;
       if (!chatFrameListeners.has(iframe)) {
         chatFrameListeners.add(iframe);
-        iframe.addEventListener('load', () => applyChatTheme(iframe));
+        iframe.addEventListener('load', () => {
+          if (chatFrameHealth(iframe) !== 'ready') chat.removeAttribute('data-mctt-chat-ready');
+          scheduleLiveTab();
+          applyChatTheme(iframe);
+        });
       }
       applyChatTheme(iframe);
     }
@@ -1207,25 +1251,20 @@ function getLangForPage() {
         schedulePills();
       }
       const selected = button.classList.contains('active');
-      if (!selected) { state.openedTeaser = null; return; }
-      let chat = slot.querySelector(liveChatSelector) || [...flexy.querySelectorAll(liveChatSelector)]
-        .find(node => !node.closest('noscript') && !node.closest('[hidden]')) || flexy.querySelector(liveChatSelector);
+      if (!selected) return;
+      const candidates = [...flexy.querySelectorAll(liveChatSelector)].filter(node => !node.closest('noscript'));
+      const chat = candidates.find(node => chatFrameHealth(node.querySelector('iframe#chatframe, iframe')) === 'ready') ||
+        candidates.find(node => chatFrameHealth(node.querySelector('iframe#chatframe, iframe')) === 'pending');
       if (!chat) {
-        if (!state.status?.isConnected) {
-          state.status = document.createElement('div');
-          state.status.setAttribute('data-mctt-chat-status', '');
-          state.status.setAttribute('role', 'status');
-          state.status.textContent = 'Live Chat Is Unavailable';
-          slot.append(state.status);
-        }
-        if (teaser && state.openedTeaser !== teaser) {
-          const controls = [...teaser.querySelectorAll('button, [role="button"]')];
-          const open = controls.find(node => /open panel|open live chat|show chat/i.test(`${node.textContent} ${node.getAttribute('aria-label') || ''}`)) || (controls.length === 1 ? controls[0] : null);
-          if (open) { state.openedTeaser = teaser; open.click(); }
-        }
+        state.chat?.removeAttribute('data-mctt-chat-ready');
+        showLiveDisabled(slot, state);
         return;
       }
-      state.status?.remove();
+      const iframe = chat.querySelector('iframe#chatframe, iframe');
+      const ready = chatFrameHealth(iframe) === 'ready';
+      chat.toggleAttribute('data-mctt-chat-ready', ready);
+      if (ready) state.status?.remove();
+      else showLiveDisabled(slot, state);
       if (chat !== state.chat) {
         state.origin?.remove();
         state.panel?.removeAttribute('data-mctt-chat-source');
@@ -1262,7 +1301,7 @@ function getLangForPage() {
       })) scheduleLiveTab();
     });
     watchLiveChanges.observe(document.documentElement, { subtree: true, childList: true, characterData: true,
-      attributes: true, attributeFilter: ['class', 'aria-label', 'video-id', 'tyt-tab', 'is-live', 'is-live-now', 'hidden', 'collapsed', 'visibility'] });
+      attributes: true, attributeFilter: ['class', 'aria-label', 'video-id', 'tyt-tab', 'is-live', 'is-live-now', 'hidden', 'collapsed', 'visibility', 'src', 'srcdoc'] });
     document.addEventListener('yt-navigate-finish', scheduleLiveTab);
     document.addEventListener('yt-page-data-updated', scheduleLiveTab);
     new MutationObserver(() => { if (liveTabState?.chat) bindChatTheme(liveTabState.chat); })
@@ -6190,7 +6229,7 @@ const styles = {
     border: 0 !important; border-radius: inherit !important; overflow: hidden;
     background: transparent !important; --yt-live-chat-background-color: transparent;
   }
-  ytd-watch-flexy[data-mctt-live-watch] #right-tabs #tab-comments:has(> [data-mctt-tab-chat]) {
+  ytd-watch-flexy[data-mctt-live-watch] #right-tabs #tab-comments:has(> [data-mctt-tab-chat][data-mctt-chat-ready]) {
     min-block-size: min(440px, 60vh);
   }
   #right-tabs [data-mctt-tab-chat] #chatframe {
@@ -6202,7 +6241,19 @@ const styles = {
   }
   ytd-watch-flexy[tyt-tab][hide-default-text-inline-expander] #bottom-row #description
     ytd-watch-info-text[data-mctt-pill]:not([data-mctt-pill-expandable]) { cursor: default; }
-  #right-tabs [data-mctt-chat-status] { padding: 18px; color: var(--mctt-muted); }
+  #right-tabs [data-mctt-chat-status] { display: block; padding: 18px; color: var(--mctt-muted); font-style: italic; }
+  ytd-watch-flexy[data-mctt-live-watch] #right-tabs #tab-comments > ytd-live-chat-frame[data-mctt-tab-chat]:not([data-mctt-chat-ready]) {
+    display: none !important;
+  }
+  #right-tabs #tab-comments > [data-mctt-tab-chat] > :is(#close-button, #dismiss-button, #show-hide-button) {
+    display: none !important;
+  }
+  ytd-watch-flexy[tyt-tab] ytd-watch-metadata #bottom-row:has(ytd-watch-info-text[data-mctt-pill]) {
+    margin-block-start: max(14px, var(--ytd-margin-3x, 12px)) !important;
+  }
+  #bottom-row #description ytd-watch-info-text[data-mctt-pill]:is(:not([aria-expanded="true"]), [data-mctt-pill-probing]) :is(
+    a[href^="/hashtag/"], a[href*="youtube.com/hashtag/"], [data-mctt-pill-hashtag]
+  ) { display: none !important; }
   ytd-watch-flexy[data-mctt-live-watch][tyt-tab] ytd-watch-metadata #bottom-row
     :is(#description, #description-inner):has(ytd-watch-info-text[data-mctt-pill]) {
     flex: 1 1 100% !important; width: 100% !important; inline-size: 100% !important;
@@ -6424,7 +6475,7 @@ GM_registerMenuCommand('Modern Clean Tabbed Tube: Settings', () => {
     <dialog aria-labelledby="mctt-title">
       <form>
         <h2 id="mctt-title">Modern Clean Tabbed Tube</h2>
-        <p>By xXSalamanderXx · v3.1.1</p>
+        <p>By xXSalamanderXx · v3.1.2</p>
         <label for="mctt-choice">Default tab on new videos</label>
         <select id="mctt-choice" aria-describedby="mctt-help"></select>
         <p id="mctt-help">Choose 'None' to start with all tabs closed. Changes take effect on next page load.</p>
