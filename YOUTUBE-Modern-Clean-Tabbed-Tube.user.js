@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YOUTUBE-Modern-Clean-Tabbed-Tube
 // @namespace    https://github.com/xXSalamanderXx/Salamander-Userscripts
-// @version      3.1.3
+// @version      3.1.4
 // @description  Rounded YouTube tabs with a configurable default panel.
 // @updateURL    https://raw.githubusercontent.com/xXSalamanderXx/Salamander-Userscripts/main/YOUTUBE-Modern-Clean-Tabbed-Tube.user.js
 // @downloadURL  https://raw.githubusercontent.com/xXSalamanderXx/Salamander-Userscripts/main/YOUTUBE-Modern-Clean-Tabbed-Tube.user.js
@@ -1040,6 +1040,46 @@ function getLangForPage() {
 
 
     // Live watch pages reuse the Comments slot, but retain YouTube's real chat iframe.
+
+    // Let YouTube perform its normal Stop action, then pause any media it left playing.
+    let liveStopRequest;
+    const stopControl = '.ytp-play-button, .ytp-stop-button';
+    const isStopControl = control => Boolean(control && (control.matches('.ytp-stop-button') ||
+      [control.getAttribute('aria-label'), control.getAttribute('title'), control.getAttribute('data-title-no-tooltip')]
+        .some(value => /^stop(?:\b|\s*\()/i.test(value?.trim() || ''))));
+    const enforceLiveStop = player => {
+      const video = new URLSearchParams(location.search).get('v');
+      const request = liveStopRequest = {};
+      for (const delay of [0, 100, 350, 800]) setTimeout(() => {
+        if (liveStopRequest !== request || !player.isConnected ||
+            !player.closest('ytd-watch-flexy[data-mctt-live-watch]') || player.closest('[hidden]') ||
+            new URLSearchParams(location.search).get('v') !== video) return;
+        for (const media of player.querySelectorAll('video, audio')) {
+          if (!media.paused && !media.ended) media.pause();
+        }
+      }, delay);
+    };
+    document.addEventListener('click', event => {
+      if (!event.isTrusted || !(event.target instanceof Element)) return;
+      const player = event.target.closest('ytd-watch-flexy[data-mctt-live-watch] #movie_player');
+      if (!player) return;
+      const control = event.target.closest(stopControl);
+      if (isStopControl(control)) enforceLiveStop(player);
+      else if (control || event.target.closest('video, .ytp-large-play-button, .ytp-play-progress')) liveStopRequest = undefined;
+    }, true);
+    document.addEventListener('keydown', event => {
+      if (!event.isTrusted || event.repeat || event.ctrlKey || event.metaKey || event.altKey ||
+          !(event.code === 'Space' || event.key?.toLowerCase() === 'k')) return;
+      const target = event.target;
+      if (target instanceof Element && (target.closest('input, textarea, select, [contenteditable], [role="textbox"]') ||
+          (event.code === 'Space' && target.closest('button, a[href], [role="button"]')))) return;
+      const player = elements.flexy?.querySelector('#movie_player');
+      if (!player?.closest('ytd-watch-flexy[data-mctt-live-watch]')) return;
+      if (isStopControl(player.querySelector(stopControl))) enforceLiveStop(player);
+      else liveStopRequest = undefined;
+    }, true);
+    document.addEventListener('yt-navigate-start', () => { liveStopRequest = undefined; });
+
     const liveChatSelector = 'ytd-live-chat-frame#chat, ytd-live-chat-frame:has(iframe#chatframe)';
     const livePreviewSelector = 'ytd-live-chat-entry-point-renderer, yt-live-chat-entry-point-view-model, ytd-live-chat-preview-renderer, yt-live-chat-preview-view-model, ytd-live-chat-available-renderer, #live-chat-entry-point, #live-chat-preview, #live-chat-teaser';
     const livePanelSelector = 'ytd-engagement-panel-section-list-renderer';
@@ -6261,7 +6301,7 @@ const styles = {
   ytd-watch-flexy[tyt-tab][hide-default-text-inline-expander] #bottom-row #description
     ytd-watch-info-text[data-mctt-pill]:not([data-mctt-pill-expandable]) { cursor: default; }
   #right-tabs [data-mctt-chat-status] { display: block; padding: 18px; color: var(--mctt-muted); font-size: 14px; line-height: 1.5; }
-  #right-tabs [data-mctt-chat-status="disabled"] { font-style: italic; }
+  #right-tabs [data-mctt-chat-status="disabled"] { font-size: 35px !important; font-style: italic; }
   ytd-watch-flexy[data-mctt-live-watch] #right-tabs #tab-comments > ytd-live-chat-frame[data-mctt-tab-chat]:not([data-mctt-chat-ready]) {
     display: none !important;
   }
@@ -6495,7 +6535,7 @@ GM_registerMenuCommand('Modern Clean Tabbed Tube: Settings', () => {
     <dialog aria-labelledby="mctt-title">
       <form>
         <h2 id="mctt-title">Modern Clean Tabbed Tube</h2>
-        <p>By xXSalamanderXx · v3.1.3</p>
+        <p>By xXSalamanderXx · v3.1.4</p>
         <label for="mctt-choice">Default tab on new videos</label>
         <select id="mctt-choice" aria-describedby="mctt-help"></select>
         <p id="mctt-help">Choose 'None' to start with all tabs closed. Changes take effect on next page load.</p>
