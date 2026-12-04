@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YOUTUBE-Modern-Clean-Tabbed-Tube
 // @namespace    https://github.com/xXSalamanderXx/Salamander-Userscripts
-// @version      3.1.4
+// @version      3.1.5
 // @description  Rounded YouTube tabs with a configurable default panel.
 // @updateURL    https://raw.githubusercontent.com/xXSalamanderXx/Salamander-Userscripts/main/YOUTUBE-Modern-Clean-Tabbed-Tube.user.js
 // @downloadURL  https://raw.githubusercontent.com/xXSalamanderXx/Salamander-Userscripts/main/YOUTUBE-Modern-Clean-Tabbed-Tube.user.js
@@ -1197,6 +1197,24 @@ function getLangForPage() {
         return isNativeChatUrl(doc.URL) ? 'ready' : 'invalid';
       } catch (_) { return 'invalid'; }
     };
+    // A non-chat page in the chat iframe is a second YouTube player; unload it so it cannot play audio.
+    const quarantineChatFrame = iframe => {
+      if (!iframe || chatFrameHealth(iframe) !== 'invalid') return false;
+      try {
+        for (const media of iframe.contentDocument?.querySelectorAll('video, audio') || []) {
+          media.muted = true;
+          media.pause();
+          media.removeAttribute('src');
+          media.load();
+        }
+      } catch (_) { /* Inaccessible frames are unloaded below. */ }
+      iframe.removeAttribute('srcdoc');
+      if (iframe.getAttribute('src') !== 'about:blank') iframe.setAttribute('src', 'about:blank');
+      return true;
+    };
+    const quarantineChatFrames = flexy => {
+      for (const iframe of flexy.querySelectorAll('ytd-live-chat-frame iframe')) quarantineChatFrame(iframe);
+    };
     const chatDiscoveryMs = 8000;
     const chatStatusFor = (health, expected, expired) => {
       if (health === 'ready') return 'ready';
@@ -1253,6 +1271,7 @@ function getLangForPage() {
       if (!chatFrameListeners.has(iframe)) {
         chatFrameListeners.add(iframe);
         iframe.addEventListener('load', () => {
+          quarantineChatFrame(iframe);
           if (chatFrameHealth(iframe) !== 'ready') chat.removeAttribute('data-mctt-chat-ready');
           scheduleLiveTab();
           applyChatTheme(iframe);
@@ -1299,6 +1318,7 @@ function getLangForPage() {
         aoChatAttrChangeFn(lockSet['aoChatAttrAsyncLock']).catch(console.warn);
         schedulePills();
       }
+      quarantineChatFrames(flexy);
       const selected = button.classList.contains('active');
       if (!selected) {
         clearTimeout(state.chatWaitTimer);
@@ -6300,8 +6320,8 @@ const styles = {
   }
   ytd-watch-flexy[tyt-tab][hide-default-text-inline-expander] #bottom-row #description
     ytd-watch-info-text[data-mctt-pill]:not([data-mctt-pill-expandable]) { cursor: default; }
-  #right-tabs [data-mctt-chat-status] { display: block; padding: 18px; color: var(--mctt-muted); font-size: 14px; line-height: 1.5; }
-  #right-tabs [data-mctt-chat-status="disabled"] { font-size: 35px !important; font-style: italic; }
+  #right-tabs [data-mctt-chat-status] { display: block; padding: 18px; color: var(--mctt-muted); font-size: 1.4rem; line-height: 2rem; font-style: italic; }
+  #right-tabs [data-mctt-chat-status="disabled"] { font-size: 1.4rem; line-height: 2rem; font-style: italic; }
   ytd-watch-flexy[data-mctt-live-watch] #right-tabs #tab-comments > ytd-live-chat-frame[data-mctt-tab-chat]:not([data-mctt-chat-ready]) {
     display: none !important;
   }
@@ -6535,7 +6555,7 @@ GM_registerMenuCommand('Modern Clean Tabbed Tube: Settings', () => {
     <dialog aria-labelledby="mctt-title">
       <form>
         <h2 id="mctt-title">Modern Clean Tabbed Tube</h2>
-        <p>By xXSalamanderXx · v3.1.4</p>
+        <p>By xXSalamanderXx · v3.1.5</p>
         <label for="mctt-choice">Default tab on new videos</label>
         <select id="mctt-choice" aria-describedby="mctt-help"></select>
         <p id="mctt-help">Choose 'None' to start with all tabs closed. Changes take effect on next page load.</p>
