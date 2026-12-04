@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YOUTUBE-Modern-Clean-Tabbed-Tube
 // @namespace    https://github.com/xXSalamanderXx/Salamander-Userscripts
-// @version      3.1.5
+// @version      3.1.6
 // @description  Rounded YouTube tabs with a configurable default panel.
 // @updateURL    https://raw.githubusercontent.com/xXSalamanderXx/Salamander-Userscripts/main/YOUTUBE-Modern-Clean-Tabbed-Tube.user.js
 // @downloadURL  https://raw.githubusercontent.com/xXSalamanderXx/Salamander-Userscripts/main/YOUTUBE-Modern-Clean-Tabbed-Tube.user.js
@@ -1221,6 +1221,7 @@ function getLangForPage() {
       return !expected && expired ? 'disabled' : 'loading';
     };
     const showLiveChatStatus = (slot, state, mode) => {
+      state.chatUnavailable = mode === 'disabled';
       if (mode === 'ready') { state.status?.remove(); return; }
       if (!state.status?.isConnected || state.status.dataset.mcttChatStatus !== mode) {
         state.status?.remove();
@@ -1326,11 +1327,11 @@ function getLangForPage() {
         state.chatWaitStarted = undefined;
         return;
       }
-      if (state.chatWaitStarted === undefined) {
+      if (state.chatWaitStarted === undefined && !state.chatUnavailable) {
         state.chatWaitStarted = performance.now();
         state.chatWaitTimer = setTimeout(scheduleLiveTab, chatDiscoveryMs);
       }
-      const expired = performance.now() - state.chatWaitStarted >= chatDiscoveryMs;
+      const expired = state.chatUnavailable || performance.now() - state.chatWaitStarted >= chatDiscoveryMs;
       const candidates = [...flexy.querySelectorAll(liveChatSelector)].filter(node => !node.closest('noscript'));
       const chat = candidates.find(node => chatFrameHealth(node.querySelector('iframe#chatframe, iframe')) === 'ready') ||
         candidates.find(node => chatFrameHealth(node.querySelector('iframe#chatframe, iframe')) === 'pending');
@@ -6555,7 +6556,7 @@ GM_registerMenuCommand('Modern Clean Tabbed Tube: Settings', () => {
     <dialog aria-labelledby="mctt-title">
       <form>
         <h2 id="mctt-title">Modern Clean Tabbed Tube</h2>
-        <p>By xXSalamanderXx · v3.1.5</p>
+        <p>By xXSalamanderXx · v3.1.6</p>
         <label for="mctt-choice">Default tab on new videos</label>
         <select id="mctt-choice" aria-describedby="mctt-help"></select>
         <p id="mctt-help">Choose 'None' to start with all tabs closed. Changes take effect on next page load.</p>
