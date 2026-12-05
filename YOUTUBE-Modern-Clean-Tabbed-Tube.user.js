@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YOUTUBE-Modern-Clean-Tabbed-Tube
 // @namespace    https://github.com/xXSalamanderXx/Salamander-Userscripts
-// @version      3.2.6
+// @version      3.2.7
 // @description  Rounded YouTube tabs with a configurable default panel.
 // @updateURL    https://raw.githubusercontent.com/xXSalamanderXx/Salamander-Userscripts/main/YOUTUBE-Modern-Clean-Tabbed-Tube.user.js
 // @downloadURL  https://raw.githubusercontent.com/xXSalamanderXx/Salamander-Userscripts/main/YOUTUBE-Modern-Clean-Tabbed-Tube.user.js
@@ -1290,14 +1290,15 @@ function getLangForPage() {
       return !expected && expired ? 'disabled' : 'loading';
     };
     const showLiveChatStatus = (slot, state, mode) => {
-      state.chatUnavailable = mode === 'disabled';
+      state.chatUnavailable = mode === 'disabled' || mode === 'history-off';
       if (mode === 'ready') { state.status?.remove(); return; }
       if (!state.status?.isConnected || state.status.dataset.mcttChatStatus !== mode) {
         state.status?.remove();
         const message = document.createElement('div');
         message.dataset.mcttChatStatus = mode;
         message.setAttribute('role', 'status');
-        message.textContent = mode === 'disabled' ? 'Comments are disabled for this live.' : 'Loading live chat…';
+        message.textContent = mode === 'history-off' ? 'Live chat was not enabled when this stream was live.'
+          : mode === 'disabled' ? 'Comments are disabled for this live.' : 'Loading live chat…';
         state.status = message;
         slot.append(message);
       }
@@ -1523,20 +1524,15 @@ function getLangForPage() {
       if (!chat) {
         state.chat?.removeAttribute('data-mctt-chat-ready');
         const missing = chatStatusFor('missing', false, expired);
-        if (historical && missing === 'disabled') {
-          historyState.view = 'comments';
-          flexy.setAttribute('data-mctt-history', 'comments');
-          state.status?.remove();
-          return;
-        }
-        showLiveChatStatus(slot, state, missing);
+        showLiveChatStatus(slot, state, historical && missing === 'disabled' ? 'history-off' : missing);
         return;
       }
       const iframe = chat.querySelector('iframe#chatframe, iframe');
       const health = chatFrameHealth(iframe);
       chat.toggleAttribute('data-mctt-chat-ready', health === 'ready');
-      const expected = historical || isNativeChatUrl(iframe?.getAttribute('src'));
-      showLiveChatStatus(slot, state, chatStatusFor(health, expected, expired));
+      const expected = historical ? !expired : isNativeChatUrl(iframe?.getAttribute('src'));
+      const chatMode = chatStatusFor(health, expected, expired);
+      showLiveChatStatus(slot, state, historical && chatMode === 'disabled' ? 'history-off' : chatMode);
       if (chat !== state.chat) {
         state.origin?.remove();
         state.panel?.removeAttribute('data-mctt-chat-source');
@@ -6766,7 +6762,7 @@ GM_registerMenuCommand('Modern Clean Tabbed Tube: Settings', () => {
     <dialog aria-labelledby="mctt-title">
       <form>
         <h2 id="mctt-title">Modern Clean Tabbed Tube</h2>
-        <p>By xXSalamanderXx · v3.2.6</p>
+        <p>By xXSalamanderXx · v3.2.7</p>
         <label for="mctt-choice">Default tab on new videos</label>
         <select id="mctt-choice" aria-describedby="mctt-help"></select>
         <p id="mctt-help">Choose 'None' to start with all tabs closed. Changes take effect on next page load.</p>
@@ -7238,11 +7234,11 @@ GM_registerMenuCommand('Modern Clean Tabbed Tube: Settings', () => {
 })();
 
 
-// v3.2.6: cinema-mode column alignment and smooth column travel.
+// v3.2.7: cinema-mode column alignment and smooth column travel.
 (() => {
   const style = document.createElement('style');
   style.id = 'mctt-cinema-layout';
-  style.textContent = "\n/* v3.2.6 cinema-mode layout */\nytd-watch-flexy[tyt-tab=\"\"] #right-tabs .tab-content,\nhtml[data-mctt-glass] ytd-watch-flexy[tyt-tab=\"\"] #right-tabs .tab-content {\n  border: 0 !important; background: transparent !important; box-shadow: none !important;\n  -webkit-backdrop-filter: none !important; backdrop-filter: none !important;\n  min-height: 0 !important; height: 0 !important; flex: 0 0 0 !important; padding: 0 !important;\n}\nytd-watch-flexy[tyt-tab=\"\"] #right-tabs #material-tabs { margin-bottom: 0 !important; }\n\n@media (min-width: 1000px) {\n  ytd-watch-flexy[theater]:not([fullscreen]):not([is-two-columns_]) #columns.ytd-watch-flexy {\n    flex-direction: row !important; flex-wrap: nowrap !important; align-items: flex-start !important;\n  }\n  ytd-watch-flexy[theater]:not([fullscreen]):not([is-two-columns_]) #columns > #primary.ytd-watch-flexy {\n    flex: 1 1 0 !important; min-width: 0 !important; width: auto !important;\n  }\n  ytd-watch-flexy[theater]:not([fullscreen]):not([is-two-columns_]) #columns > #secondary.ytd-watch-flexy {\n    display: block !important; flex: 0 0 var(--ytd-watch-flexy-sidebar-width, 402px) !important;\n    width: var(--ytd-watch-flexy-sidebar-width, 402px) !important; min-width: 0 !important;\n    margin-inline-start: auto !important; box-sizing: border-box;\n  }\n  ytd-watch-flexy[theater]:not([fullscreen]):not([is-two-columns_]) #secondary.ytd-watch-flexy secondary-wrapper {\n    position: relative !important; height: auto !important; max-height: none !important;\n    padding: 0 var(--tyt-secondary-mr, 24px) 0 0 !important; contain: none !important;\n  }\n  ytd-watch-flexy[theater]:not([fullscreen]) #secondary.ytd-watch-flexy {\n    margin-top: var(--mctt-theater-tab-offset, 36px) !important;\n  }\n}\n\n/* Only narrow players receive a measured offset; native layout is otherwise untouched. */\nytd-watch-flexy[data-mctt-center] #movie_player { translate: var(--mctt-center-dx, 0px) 0; }\n";
+  style.textContent = "\n/* v3.2.7 cinema-mode layout */\nytd-watch-flexy[tyt-tab=\"\"] #right-tabs .tab-content,\nhtml[data-mctt-glass] ytd-watch-flexy[tyt-tab=\"\"] #right-tabs .tab-content {\n  border: 0 !important; background: transparent !important; box-shadow: none !important;\n  -webkit-backdrop-filter: none !important; backdrop-filter: none !important;\n  min-height: 0 !important; height: 0 !important; flex: 0 0 0 !important; padding: 0 !important;\n}\nytd-watch-flexy[tyt-tab=\"\"] #right-tabs #material-tabs { margin-bottom: 0 !important; }\n\n@media (min-width: 1000px) {\n  ytd-watch-flexy[theater]:not([fullscreen]):not([is-two-columns_]) #columns.ytd-watch-flexy {\n    flex-direction: row !important; flex-wrap: nowrap !important; align-items: flex-start !important;\n  }\n  ytd-watch-flexy[theater]:not([fullscreen]):not([is-two-columns_]) #columns > #primary.ytd-watch-flexy {\n    flex: 1 1 0 !important; min-width: 0 !important; width: auto !important;\n  }\n  ytd-watch-flexy[theater]:not([fullscreen]):not([is-two-columns_]) #columns > #secondary.ytd-watch-flexy {\n    display: block !important; flex: 0 0 var(--ytd-watch-flexy-sidebar-width, 402px) !important;\n    width: var(--ytd-watch-flexy-sidebar-width, 402px) !important; min-width: 0 !important;\n    margin-inline-start: auto !important; box-sizing: border-box;\n  }\n  ytd-watch-flexy[theater]:not([fullscreen]):not([is-two-columns_]) #secondary.ytd-watch-flexy secondary-wrapper {\n    position: relative !important; height: auto !important; max-height: none !important;\n    padding: 0 var(--tyt-secondary-mr, 24px) 0 0 !important; contain: none !important;\n  }\n  ytd-watch-flexy[theater]:not([fullscreen]) #secondary.ytd-watch-flexy {\n    margin-top: var(--mctt-theater-tab-offset, 36px) !important;\n  }\n}\n\n/* Only narrow players receive a measured offset; native layout is otherwise untouched. */\nytd-watch-flexy[data-mctt-center] #movie_player { translate: var(--mctt-center-dx, 0px) 0; }\n";
   (document.head || document.documentElement).appendChild(style);
 
   const root = document.documentElement;
