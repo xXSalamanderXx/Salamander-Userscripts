@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YOUTUBE-Modern-Clean-Tabbed-Tube
 // @namespace    https://github.com/xXSalamanderXx/Salamander-Userscripts
-// @version      3.1.6
+// @version      3.1.7
 // @description  Rounded YouTube tabs with a configurable default panel.
 // @updateURL    https://raw.githubusercontent.com/xXSalamanderXx/Salamander-Userscripts/main/YOUTUBE-Modern-Clean-Tabbed-Tube.user.js
 // @downloadURL  https://raw.githubusercontent.com/xXSalamanderXx/Salamander-Userscripts/main/YOUTUBE-Modern-Clean-Tabbed-Tube.user.js
@@ -6556,7 +6556,7 @@ GM_registerMenuCommand('Modern Clean Tabbed Tube: Settings', () => {
     <dialog aria-labelledby="mctt-title">
       <form>
         <h2 id="mctt-title">Modern Clean Tabbed Tube</h2>
-        <p>By xXSalamanderXx · v3.1.6</p>
+        <p>By xXSalamanderXx · v3.1.7</p>
         <label for="mctt-choice">Default tab on new videos</label>
         <select id="mctt-choice" aria-describedby="mctt-help"></select>
         <p id="mctt-help">Choose 'None' to start with all tabs closed. Changes take effect on next page load.</p>
@@ -7025,4 +7025,109 @@ GM_registerMenuCommand('Modern Clean Tabbed Tube: Settings', () => {
   };
   if (document.documentElement) start();
   else document.addEventListener('DOMContentLoaded', start, { once: true });
+})();
+
+
+// v3.1.7: cinema-mode column alignment and smooth column travel.
+(() => {
+  const style = document.createElement('style');
+  style.id = 'mctt-cinema-layout';
+  style.textContent = "\n/* v3.1.7 cinema-mode layout */\nytd-watch-flexy[tyt-tab=\"\"] #right-tabs .tab-content,\nhtml[data-mctt-glass] ytd-watch-flexy[tyt-tab=\"\"] #right-tabs .tab-content {\n  border: 0 !important; background: transparent !important; box-shadow: none !important;\n  -webkit-backdrop-filter: none !important; backdrop-filter: none !important;\n  min-height: 0 !important; height: 0 !important; flex: 0 0 0 !important; padding: 0 !important;\n}\nytd-watch-flexy[tyt-tab=\"\"] #right-tabs #material-tabs { margin-bottom: 0 !important; }\n\n@media (min-width: 1000px) {\n  ytd-watch-flexy[theater]:not([fullscreen]):not([is-two-columns_]) #columns.ytd-watch-flexy {\n    flex-direction: row !important; flex-wrap: nowrap !important; align-items: flex-start !important;\n  }\n  ytd-watch-flexy[theater]:not([fullscreen]):not([is-two-columns_]) #columns > #primary.ytd-watch-flexy {\n    flex: 1 1 0 !important; min-width: 0 !important; width: auto !important;\n  }\n  ytd-watch-flexy[theater]:not([fullscreen]):not([is-two-columns_]) #columns > #secondary.ytd-watch-flexy {\n    display: block !important; flex: 0 0 var(--ytd-watch-flexy-sidebar-width, 402px) !important;\n    width: var(--ytd-watch-flexy-sidebar-width, 402px) !important; min-width: 0 !important;\n    margin-inline-start: auto !important; box-sizing: border-box;\n  }\n  ytd-watch-flexy[theater]:not([fullscreen]):not([is-two-columns_]) #secondary.ytd-watch-flexy secondary-wrapper {\n    position: relative !important; height: auto !important; max-height: none !important;\n    padding: 0 var(--tyt-secondary-mr, 24px) 0 0 !important; contain: none !important;\n  }\n  ytd-watch-flexy[theater]:not([fullscreen]) #secondary.ytd-watch-flexy {\n    margin-top: var(--mctt-theater-tab-offset, 36px) !important;\n  }\n}\n\n/* The sidebar must not reserve space beside a full-width cinema or fullscreen player. */\nytd-watch-flexy[theater] :is(#player-full-bleed-container, #player-theater-container, #full-bleed-container),\nytd-watch-flexy[fullscreen] :is(#player-full-bleed-container, #player-theater-container, #full-bleed-container) {\n  width: 100% !important; max-width: none !important; margin-inline: 0 !important; padding-inline: 0 !important;\n  box-sizing: border-box; display: flex; justify-content: center; align-items: center;\n}\nytd-watch-flexy[theater] :is(#player-full-bleed-container, #player-theater-container) > :is(#player, #player-container, #player-container-outer, ytd-player) {\n  margin-inline: auto !important;\n}\nytd-watch-flexy[fullscreen] :is(#secondary, #secondary-inner, #columns > #secondary) {\n  display: none !important; width: 0 !important; min-width: 0 !important; flex-basis: 0 !important; margin: 0 !important; padding: 0 !important;\n}\n";
+  (document.head || document.documentElement).appendChild(style);
+
+  const root = document.documentElement;
+  const reduceMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const flexy = () => document.querySelector('ytd-watch-flexy[tyt-tab]');
+  const pageRect = element => {
+    const rect = element.getBoundingClientRect();
+    return { x: rect.left + scrollX, y: rect.top + scrollY };
+  };
+  let before = null;
+  let alignFrame = 0;
+  let moveToken = 0;
+
+  const snapshot = () => {
+    const host = flexy();
+    const secondary = host?.querySelector('#secondary');
+    before = secondary?.getClientRects().length ? { host, ...pageRect(secondary) } : null;
+  };
+
+  const align = () => {
+    alignFrame = 0;
+    const host = flexy();
+    if (!host) return;
+    if (!host.hasAttribute('theater') || host.hasAttribute('fullscreen')) {
+      host.style.removeProperty('--mctt-theater-tab-offset');
+      return;
+    }
+    const bar = host.querySelector('#right-tabs #material-tabs');
+    const actions = host.querySelector('ytd-watch-metadata #actions, ytd-watch-metadata #top-level-buttons-computed, ytd-watch-metadata #actions-inner');
+    if (!bar?.getClientRects().length || !actions?.getClientRects().length) return;
+    const current = parseFloat(host.style.getPropertyValue('--mctt-theater-tab-offset')) || 36;
+    const barRect = bar.getBoundingClientRect();
+    const actionsRect = actions.getBoundingClientRect();
+    const delta = (actionsRect.top + actionsRect.height / 2) - (barRect.top + barRect.height / 2);
+    const next = Math.max(0, Math.min(160, Math.round(current + delta)));
+    if (Math.abs(next - current) >= 1) host.style.setProperty('--mctt-theater-tab-offset', next + 'px');
+  };
+  const scheduleAlign = () => { if (!alignFrame) alignFrame = requestAnimationFrame(align); };
+
+  const animateMove = () => {
+    const start = before;
+    before = null;
+    scheduleAlign();
+    const host = flexy();
+    const secondary = host?.querySelector('#secondary');
+    if (!start || start.host !== host || !secondary || reduceMotion()) return;
+    const token = ++moveToken;
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      if (token !== moveToken || !secondary.isConnected) return;
+      align();
+      const after = pageRect(secondary);
+      const dx = start.x - after.x;
+      const dy = start.y - after.y;
+      if (Math.abs(dx) < 2 && Math.abs(dy) < 2) return;
+      secondary.animate([
+        { transform: `translate(${dx}px, ${dy}px)` },
+        { transform: 'translate(0, 0)' }
+      ], { duration: 380, easing: 'cubic-bezier(.2,.8,.2,1)' });
+    }));
+  };
+
+  addEventListener('pointerdown', event => {
+    if (event.target instanceof Element && event.target.closest('.ytp-size-button')) snapshot();
+  }, true);
+  addEventListener('keydown', event => {
+    if (event.key?.toLowerCase() === 't' && !event.ctrlKey && !event.metaKey && !event.altKey &&
+        !(event.target instanceof Element && event.target.closest('input, textarea, select, [contenteditable]'))) snapshot();
+  }, true);
+
+  const observed = new WeakSet();
+  const resize = new ResizeObserver(scheduleAlign);
+  let watchFrame = 0;
+  const watch = () => {
+    const host = flexy();
+    if (!host) return;
+    if (!observed.has(host)) {
+      observed.add(host);
+      let wasTheater = host.hasAttribute('theater');
+      new MutationObserver(() => {
+        const isTheater = host.hasAttribute('theater');
+        if (isTheater !== wasTheater) {
+          wasTheater = isTheater;
+          animateMove();
+        } else scheduleAlign();
+      }).observe(host, { attributes: true, attributeFilter: ['theater', 'fullscreen', 'is-two-columns_', 'tyt-tab', 'video-id'] });
+    }
+    for (const element of host.querySelectorAll('ytd-watch-metadata #title, ytd-watch-metadata #actions, #material-tabs')) resize.observe(element);
+    scheduleAlign();
+  };
+
+  new MutationObserver(() => {
+    if (!watchFrame) watchFrame = requestAnimationFrame(() => { watchFrame = 0; watch(); });
+  }).observe(root, { childList: true, subtree: true });
+  addEventListener('resize', scheduleAlign, { passive: true });
+  document.addEventListener('yt-navigate-finish', watch);
+  document.addEventListener('yt-page-data-updated', watch);
+  watch();
 })();
