@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YOUTUBE-Modern-Clean-Tabbed-Tube
 // @namespace    https://github.com/xXSalamanderXx/Salamander-Userscripts
-// @version      3.1.8
+// @version      3.1.9
 // @description  Rounded YouTube tabs with a configurable default panel.
 // @updateURL    https://raw.githubusercontent.com/xXSalamanderXx/Salamander-Userscripts/main/YOUTUBE-Modern-Clean-Tabbed-Tube.user.js
 // @downloadURL  https://raw.githubusercontent.com/xXSalamanderXx/Salamander-Userscripts/main/YOUTUBE-Modern-Clean-Tabbed-Tube.user.js
@@ -6556,7 +6556,7 @@ GM_registerMenuCommand('Modern Clean Tabbed Tube: Settings', () => {
     <dialog aria-labelledby="mctt-title">
       <form>
         <h2 id="mctt-title">Modern Clean Tabbed Tube</h2>
-        <p>By xXSalamanderXx · v3.1.8</p>
+        <p>By xXSalamanderXx · v3.1.9</p>
         <label for="mctt-choice">Default tab on new videos</label>
         <select id="mctt-choice" aria-describedby="mctt-help"></select>
         <p id="mctt-help">Choose 'None' to start with all tabs closed. Changes take effect on next page load.</p>
@@ -7028,11 +7028,11 @@ GM_registerMenuCommand('Modern Clean Tabbed Tube: Settings', () => {
 })();
 
 
-// v3.1.8: cinema-mode column alignment and smooth column travel.
+// v3.1.9: cinema-mode column alignment and smooth column travel.
 (() => {
   const style = document.createElement('style');
   style.id = 'mctt-cinema-layout';
-  style.textContent = "\n/* v3.1.8 cinema-mode layout */\nytd-watch-flexy[tyt-tab=\"\"] #right-tabs .tab-content,\nhtml[data-mctt-glass] ytd-watch-flexy[tyt-tab=\"\"] #right-tabs .tab-content {\n  border: 0 !important; background: transparent !important; box-shadow: none !important;\n  -webkit-backdrop-filter: none !important; backdrop-filter: none !important;\n  min-height: 0 !important; height: 0 !important; flex: 0 0 0 !important; padding: 0 !important;\n}\nytd-watch-flexy[tyt-tab=\"\"] #right-tabs #material-tabs { margin-bottom: 0 !important; }\n\n@media (min-width: 1000px) {\n  ytd-watch-flexy[theater]:not([fullscreen]):not([is-two-columns_]) #columns.ytd-watch-flexy {\n    flex-direction: row !important; flex-wrap: nowrap !important; align-items: flex-start !important;\n  }\n  ytd-watch-flexy[theater]:not([fullscreen]):not([is-two-columns_]) #columns > #primary.ytd-watch-flexy {\n    flex: 1 1 0 !important; min-width: 0 !important; width: auto !important;\n  }\n  ytd-watch-flexy[theater]:not([fullscreen]):not([is-two-columns_]) #columns > #secondary.ytd-watch-flexy {\n    display: block !important; flex: 0 0 var(--ytd-watch-flexy-sidebar-width, 402px) !important;\n    width: var(--ytd-watch-flexy-sidebar-width, 402px) !important; min-width: 0 !important;\n    margin-inline-start: auto !important; box-sizing: border-box;\n  }\n  ytd-watch-flexy[theater]:not([fullscreen]):not([is-two-columns_]) #secondary.ytd-watch-flexy secondary-wrapper {\n    position: relative !important; height: auto !important; max-height: none !important;\n    padding: 0 var(--tyt-secondary-mr, 24px) 0 0 !important; contain: none !important;\n  }\n  ytd-watch-flexy[theater]:not([fullscreen]) #secondary.ytd-watch-flexy {\n    margin-top: var(--mctt-theater-tab-offset, 36px) !important;\n  }\n}\n\n/* Only narrow players receive a measured offset; native layout is otherwise untouched. */\nytd-watch-flexy[data-mctt-center] #movie_player { translate: var(--mctt-center-dx, 0px) 0; }\n";
+  style.textContent = "\n/* v3.1.9 cinema-mode layout */\nytd-watch-flexy[tyt-tab=\"\"] #right-tabs .tab-content,\nhtml[data-mctt-glass] ytd-watch-flexy[tyt-tab=\"\"] #right-tabs .tab-content {\n  border: 0 !important; background: transparent !important; box-shadow: none !important;\n  -webkit-backdrop-filter: none !important; backdrop-filter: none !important;\n  min-height: 0 !important; height: 0 !important; flex: 0 0 0 !important; padding: 0 !important;\n}\nytd-watch-flexy[tyt-tab=\"\"] #right-tabs #material-tabs { margin-bottom: 0 !important; }\n\n@media (min-width: 1000px) {\n  ytd-watch-flexy[theater]:not([fullscreen]):not([is-two-columns_]) #columns.ytd-watch-flexy {\n    flex-direction: row !important; flex-wrap: nowrap !important; align-items: flex-start !important;\n  }\n  ytd-watch-flexy[theater]:not([fullscreen]):not([is-two-columns_]) #columns > #primary.ytd-watch-flexy {\n    flex: 1 1 0 !important; min-width: 0 !important; width: auto !important;\n  }\n  ytd-watch-flexy[theater]:not([fullscreen]):not([is-two-columns_]) #columns > #secondary.ytd-watch-flexy {\n    display: block !important; flex: 0 0 var(--ytd-watch-flexy-sidebar-width, 402px) !important;\n    width: var(--ytd-watch-flexy-sidebar-width, 402px) !important; min-width: 0 !important;\n    margin-inline-start: auto !important; box-sizing: border-box;\n  }\n  ytd-watch-flexy[theater]:not([fullscreen]):not([is-two-columns_]) #secondary.ytd-watch-flexy secondary-wrapper {\n    position: relative !important; height: auto !important; max-height: none !important;\n    padding: 0 var(--tyt-secondary-mr, 24px) 0 0 !important; contain: none !important;\n  }\n  ytd-watch-flexy[theater]:not([fullscreen]) #secondary.ytd-watch-flexy {\n    margin-top: var(--mctt-theater-tab-offset, 36px) !important;\n  }\n}\n\n/* Only narrow players receive a measured offset; native layout is otherwise untouched. */\nytd-watch-flexy[data-mctt-center] #movie_player { translate: var(--mctt-center-dx, 0px) 0; }\n";
   (document.head || document.documentElement).appendChild(style);
 
   const root = document.documentElement;
@@ -7051,7 +7051,8 @@ GM_registerMenuCommand('Modern Clean Tabbed Tube: Settings', () => {
   const snapshot = () => {
     const host = flexy();
     const secondary = host?.querySelector('#secondary');
-    before = secondary?.getClientRects().length ? { host, ...pageRect(secondary) } : null;
+    const rect = secondary?.getClientRects().length ? secondary.getBoundingClientRect() : null;
+    before = rect ? { host, x: rect.left, y: rect.top } : null;
   };
 
   const align = () => {
@@ -7100,6 +7101,7 @@ GM_registerMenuCommand('Modern Clean Tabbed Tube: Settings', () => {
     centerTimers = [180, 600, 1400].map(delay => setTimeout(() => { if (!centerFrame) centerFrame = requestAnimationFrame(center); }, delay));
   };
 
+  // Follow the live layout position so late player resizes cannot leave the column mid-flight.
   const animateMove = () => {
     const start = before;
     before = null;
@@ -7107,20 +7109,36 @@ GM_registerMenuCommand('Modern Clean Tabbed Tube: Settings', () => {
     scheduleCenter();
     const host = flexy();
     const secondary = host?.querySelector('#secondary');
-    if (!start || start.host !== host || !secondary || reduceMotion()) return;
     const token = ++moveToken;
-    requestAnimationFrame(() => requestAnimationFrame(() => {
-      if (token !== moveToken || !secondary.isConnected) return;
-      align();
-      const after = pageRect(secondary);
-      const dx = start.x - after.x;
-      const dy = start.y - after.y;
-      if (Math.abs(dx) < 2 && Math.abs(dy) < 2) return;
-      secondary.animate([
-        { transform: `translate(${dx}px, ${dy}px)` },
-        { transform: 'translate(0, 0)' }
-      ], { duration: 380, easing: 'cubic-bezier(.2,.8,.2,1)' });
-    }));
+    secondary?.style.removeProperty('transform');
+    if (!start || start.host !== host || !secondary || reduceMotion()) return;
+    align();
+    let natural = secondary.getBoundingClientRect();
+    let x = start.x;
+    let y = start.y;
+    let last = performance.now();
+    let calm = 0;
+    const startedAt = last;
+    const stop = () => { if (token === moveToken) secondary.style.removeProperty('transform'); };
+    const step = now => {
+      if (token !== moveToken || !secondary.isConnected) return stop();
+      secondary.style.removeProperty('transform');
+      const rect = secondary.getBoundingClientRect();
+      const moved = Math.abs(rect.left - natural.left) + Math.abs(rect.top - natural.top);
+      natural = rect;
+      const ease = 1 - Math.pow(0.001, Math.min(now - last, 50) / 380);
+      last = now;
+      x += (natural.left - x) * ease;
+      y += (natural.top - y) * ease;
+      const dx = x - natural.left;
+      const dy = y - natural.top;
+      calm = moved < 0.5 ? calm + 1 : 0;
+      if ((Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5 && calm > 3) || now - startedAt > 1800) return stop();
+      secondary.style.transform = `translate(${dx}px, ${dy}px)`;
+      requestAnimationFrame(step);
+    };
+    secondary.style.transform = `translate(${x - natural.left}px, ${y - natural.top}px)`;
+    requestAnimationFrame(step);
   };
 
   addEventListener('pointerdown', event => {
