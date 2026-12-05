@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YOUTUBE-Modern-Clean-Tabbed-Tube
 // @namespace    https://github.com/xXSalamanderXx/Salamander-Userscripts
-// @version      3.2.4
+// @version      3.2.5
 // @description  Rounded YouTube tabs with a configurable default panel.
 // @updateURL    https://raw.githubusercontent.com/xXSalamanderXx/Salamander-Userscripts/main/YOUTUBE-Modern-Clean-Tabbed-Tube.user.js
 // @downloadURL  https://raw.githubusercontent.com/xXSalamanderXx/Salamander-Userscripts/main/YOUTUBE-Modern-Clean-Tabbed-Tube.user.js
@@ -1174,8 +1174,7 @@ function getLangForPage() {
       if (!flexy) return false;
       if (!historyState || !flexy.hasAttribute('data-mctt-history')) syncLiveTab();
       if (!historyState || !flexy.hasAttribute('data-mctt-history')) return false;
-      const showing = button.classList.contains('active') || flexy.getAttribute('tyt-tab') === '#tab-comments';
-      if (!showing) return false;
+      if (button.getAttribute('tyt-tab-content') !== '#tab-comments' || !button.classList.contains('active')) return false;
       const now = performance.now();
       if (now - (historyState.lastToggle ?? -Infinity) < 400) return true;
       historyState.lastToggle = now;
@@ -1201,6 +1200,7 @@ function getLangForPage() {
         else chat.remove();
       }
       origin?.remove();
+      state.ownChat?.remove();
       chat?.removeAttribute('data-mctt-tab-chat');
       chat?.removeAttribute('data-mctt-chat-ready');
       try {
@@ -1343,6 +1343,80 @@ function getLangForPage() {
       applyChatTheme(iframe);
     }
 
+    // Several independent ways of obtaining YouTube's own live-chat feed.
+    const pressControl = element => {
+      for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup']) {
+        element.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, composed: true, view: window }));
+      }
+      element.click();
+    };
+    const findCardButton = card => {
+      const controls = [...card.querySelectorAll('button, [role="button"], a')];
+      return controls.find(node => /open panel|open live chat|show chat|chat replay/i.test(`${node.textContent} ${node.getAttribute('aria-label') || ''}`)) ||
+        (controls.length === 1 ? controls[0] : null);
+    };
+    const chatContinuation = (flexy, frames) => {
+      const sources = [window.ytInitialData, flexy.data, insp(flexy)?.data, insp(flexy)?.watchNextData, insp(flexy)?.playerData,
+        ...frames.flatMap(frame => [frame.data, insp(frame)?.data])];
+      for (const source of sources) {
+        const renderer = source?.contents?.twoColumnWatchNextResults?.conversationBar?.liveChatRenderer ||
+          source?.conversationBar?.liveChatRenderer || source?.liveChatRenderer ||
+          (source?.continuations && source.isReplay !== undefined ? source : null);
+        const token = renderer?.continuations?.[0]?.reloadContinuationData?.continuation ||
+          renderer?.continuations?.[0]?.liveChatReplayContinuationData?.continuation;
+        if (token) return { token, replay: renderer.isReplay === true };
+      }
+      return null;
+    };
+    const foreignChatSource = flexy => {
+      for (const iframe of document.querySelectorAll('iframe')) {
+        if (iframe.closest('[data-mctt-own-chat], [data-mctt-tab-chat]')) continue;
+        const src = iframe.getAttribute('src') || '';
+        if (isNativeChatUrl(src)) return new URL(src, location.href).href;
+      }
+      return '';
+    };
+    const buildOwnChat = (flexy, slot, state, frames) => {
+      let src = foreignChatSource(flexy);
+      if (!src) {
+        const info = chatContinuation(flexy, frames);
+        if (!info) return false;
+        const url = new URL(info.replay || historyState ? '/live_chat_replay' : '/live_chat', location.origin);
+        url.searchParams.set('continuation', info.token);
+        if (document.documentElement.hasAttribute('dark') || document.querySelector('ytd-app[dark]')) url.searchParams.set('dark_theme', '1');
+        src = url.href;
+      }
+      const wrapper = document.createElement('div');
+      wrapper.setAttribute('data-mctt-own-chat', '');
+      wrapper.setAttribute('data-mctt-tab-chat', '');
+      const iframe = document.createElement('iframe');
+      iframe.id = 'mctt-chatframe';
+      iframe.setAttribute('title', 'Live chat');
+      iframe.setAttribute('src', src);
+      wrapper.append(iframe);
+      slot.append(wrapper);
+      state.ownChat = wrapper;
+      mcttLog('own chat frame', src);
+      return true;
+    };
+    const runChatRecovery = (flexy, slot, state, card, frames) => {
+      const now = performance.now();
+      if (now - (state.lastRecovery ?? -Infinity) < 2000) return;
+      state.lastRecovery = now;
+      const step = state.recoveryStep = (state.recoveryStep || 0) + 1;
+      mcttLog('chat recovery step', step);
+      const actions = [
+        () => { const open = card && findCardButton(card); if (open) pressControl(open); },
+        () => { for (const frame of frames) { ytBtnExpandChat(frame); frame.querySelector('#show-hide-button button, #show-hide-button')?.click(); } },
+        () => { const open = card && findCardButton(card); if (open) pressControl(open); },
+        () => { for (const frame of document.querySelectorAll('ytd-live-chat-frame[collapsed]')) ytBtnExpandChat(frame); },
+        () => buildOwnChat(flexy, slot, state, frames),
+        () => { const open = card && findCardButton(card); if (open) pressControl(open); }
+      ];
+      try { actions[Math.min(step - 1, actions.length - 1)](); } catch (error) { mcttLog('recovery failed', error); }
+      if (step < 14) setTimeout(scheduleLiveTab, 2100);
+    };
+
     const syncLiveTab = () => {
       const flexy = elements.flexy;
       const video = new URLSearchParams(location.search).get('v');
@@ -1369,7 +1443,7 @@ function getLangForPage() {
       // Ended streams often omit isLive, so isLiveContent plus a replay chat is the reliable signal.
       const replayCard = Boolean(chatCard && /replay/i.test(chatCard.textContent));
       const historical = !live && currentDetails?.isUpcoming !== true &&
-        (currentDetails?.isLiveContent === true || Boolean(replayFrame) || replayCard);
+        (historyState?.video === video || currentDetails?.isLiveContent === true || Boolean(replayFrame) || replayCard);
       if (!live && !historical) { historyState = null; releaseLiveTab(); return; }
       if (historical && historyState?.video !== video) historyState = { video, view: 'chat', opened: false, startedAt: performance.now(), lastToggle: -Infinity };
       if (!historical) historyState = null;
@@ -1418,24 +1492,21 @@ function getLangForPage() {
         state.chatWaitTimer = setTimeout(scheduleLiveTab, historical ? 20000 : chatDiscoveryMs);
       }
       const expired = state.chatUnavailable || performance.now() - state.chatWaitStarted >= (historical ? 20000 : chatDiscoveryMs);
-      const candidates = [...flexy.querySelectorAll(liveChatSelector)].filter(node => !node.closest('noscript'));
-      const chat = candidates.find(node => chatFrameHealth(node.querySelector('iframe#chatframe, iframe')) === 'ready') ||
-        candidates.find(node => chatFrameHealth(node.querySelector('iframe#chatframe, iframe')) === 'pending');
+      const candidates = [...document.querySelectorAll(liveChatSelector), ...(state.ownChat?.isConnected ? [state.ownChat] : [])]
+        .filter(node => !node.closest('noscript') && (node === state.ownChat || flexy.contains(node)));
+      const healthOf = node => chatFrameHealth(node.querySelector('iframe#chatframe, iframe'));
+      const chat = candidates.find(node => healthOf(node) === 'ready') || candidates.find(node => healthOf(node) === 'pending');
       if (historical && historyState.view === 'comments') { state.status?.remove(); return; }
-      const chatReady = candidates.some(node => chatFrameHealth(node.querySelector('iframe#chatframe, iframe')) === 'ready');
-      if (historical && !chatReady && chatCard && (state.cardClicks || 0) < 4 &&
-          performance.now() - (state.lastCardClick ?? -Infinity) > 2200) {
-        const controls = [...chatCard.querySelectorAll('button, [role="button"]')];
-        const open = controls.find(node => /open panel|open live chat|show chat/i.test(`${node.textContent} ${node.getAttribute('aria-label') || ''}`)) || (controls.length === 1 ? controls[0] : null);
-        if (open) {
-          state.cardClicks = (state.cardClicks || 0) + 1;
-          state.lastCardClick = performance.now();
-          mcttLog('opening replay card', state.cardClicks);
-          open.click();
-          setTimeout(scheduleLiveTab, 2300);
-        }
+      const chatReady = candidates.some(node => healthOf(node) === 'ready');
+      if (state.ownChat && candidates.some(node => node !== state.ownChat && healthOf(node) === 'ready')) {
+        if (state.chat === state.ownChat) state.chat = null;
+        state.ownChat.remove();
+        state.ownChat = null;
+        scheduleLiveTab();
+        return;
       }
-      mcttLog('chat sync', { historical, candidates: candidates.length, found: Boolean(chat), chatReady, expired });
+      if (!chatReady && !state.ownChat) runChatRecovery(flexy, slot, state, chatCard, candidates);
+      mcttLog('chat sync', { historical, candidates: candidates.length, found: Boolean(chat), chatReady, expired, attempts: state.recoveryStep || 0 });
       if (!chat) {
         state.chat?.removeAttribute('data-mctt-chat-ready');
         const missing = chatStatusFor('missing', false, expired);
@@ -1459,11 +1530,11 @@ function getLangForPage() {
         state.chat = chat;
         state.parent = chat.parentNode;
         state.origin = document.createComment('mctt live chat origin');
-        state.parent.insertBefore(state.origin, chat);
-        state.panel = chat.closest(livePanelSelector);
+        if (chat !== state.ownChat) state.parent.insertBefore(state.origin, chat);
+        state.panel = chat === state.ownChat ? null : chat.closest(livePanelSelector);
         state.panel?.setAttribute('data-mctt-chat-source', '');
         chat.setAttribute('data-mctt-tab-chat', '');
-        moveLiveChat(slot, chat);
+        if (chat !== state.ownChat) moveLiveChat(slot, chat);
         if (state.panel) updateEgmPanels(lockSet['updateEgmPanelsLock']).catch(console.warn);
       }
       bindChatTheme(chat);
@@ -5011,7 +5082,9 @@ function getLangForPage() {
 
 
           cancelDefault();
-          if (toggleHistoryView(target)) return;
+          try {
+            if (target.getAttribute('tyt-tab-content') === '#tab-comments' && toggleHistoryView(target)) return;
+          } catch (error) { console.warn('[MCTT] history toggle failed', error); }
           const activeLink = target;
 
           // Release pointer-acquired focus so playback shortcuts do not ring the tab.
@@ -6411,7 +6484,7 @@ const styles = {
     flex: 1 1 auto; min-inline-size: 0; min-block-size: 0; block-size: auto;
     contain: none; padding: 0; border-radius: inherit;
   }
-  ytd-watch-flexy[data-mctt-live-watch] #right-tabs #tab-comments > ytd-live-chat-frame[data-mctt-tab-chat] {
+  ytd-watch-flexy[data-mctt-live-watch] #right-tabs #tab-comments > :is(ytd-live-chat-frame, [data-mctt-own-chat])[data-mctt-tab-chat] {
     display: flex !important; flex-direction: column; flex: 1 1 auto; box-sizing: border-box;
     width: 100% !important; min-inline-size: 0; margin: 0 !important;
     height: auto !important; min-height: 0 !important; max-height: none !important;
@@ -6421,6 +6494,7 @@ const styles = {
   ytd-watch-flexy[data-mctt-live-watch] #right-tabs #tab-comments:has(> [data-mctt-tab-chat][data-mctt-chat-ready]) {
     min-block-size: min(440px, 60vh);
   }
+  #right-tabs [data-mctt-own-chat] > iframe { display: block; flex: 1 1 auto; width: 100%; height: 100%; min-height: 0; border: 0; background: transparent; }
   #right-tabs [data-mctt-tab-chat] #chatframe {
     display: block; flex: 1 1 auto; width: 100% !important; min-height: 0;
     height: 100% !important; border: 0; background: transparent;
@@ -6430,7 +6504,7 @@ const styles = {
   }
   ytd-watch-flexy[tyt-tab][hide-default-text-inline-expander] #bottom-row #description
     ytd-watch-info-text[data-mctt-pill]:not([data-mctt-pill-expandable]) { cursor: default; }
-  ytd-watch-flexy[data-mctt-live-watch][data-mctt-history="comments"] #right-tabs #tab-comments > :is(ytd-live-chat-frame[data-mctt-tab-chat], [data-mctt-chat-status]) { display: none !important; }
+  ytd-watch-flexy[data-mctt-live-watch][data-mctt-history="comments"] #right-tabs #tab-comments > :is(:is(ytd-live-chat-frame, [data-mctt-own-chat])[data-mctt-tab-chat], [data-mctt-chat-status]) { display: none !important; }
   #mctt-history-toast {
     position: fixed; z-index: 3000; inset-block-start: calc(var(--ytd-toolbar-height, 56px) + 14px); inset-inline-end: 16px;
     max-width: 300px; box-sizing: border-box; padding: 12px 16px; border: 1px solid rgba(255,255,255,.16); border-radius: 18px;
@@ -6448,7 +6522,7 @@ const styles = {
   @media (prefers-reduced-motion: reduce) { #mctt-history-toast { transition: opacity .12s linear; transform: none; } }
   #right-tabs [data-mctt-chat-status] { display: block; padding: 18px; color: var(--mctt-muted); font-size: 1.4rem; line-height: 2rem; font-style: italic; }
   #right-tabs [data-mctt-chat-status="disabled"] { font-size: 1.4rem; line-height: 2rem; font-style: italic; }
-  ytd-watch-flexy[data-mctt-live-watch] #right-tabs #tab-comments > ytd-live-chat-frame[data-mctt-tab-chat]:not([data-mctt-chat-ready]) {
+  ytd-watch-flexy[data-mctt-live-watch] #right-tabs #tab-comments > :is(ytd-live-chat-frame, [data-mctt-own-chat])[data-mctt-tab-chat]:not([data-mctt-chat-ready]) {
     display: none !important;
   }
   #right-tabs #tab-comments > [data-mctt-tab-chat] > :is(#close-button, #dismiss-button, #show-hide-button) {
@@ -6681,7 +6755,7 @@ GM_registerMenuCommand('Modern Clean Tabbed Tube: Settings', () => {
     <dialog aria-labelledby="mctt-title">
       <form>
         <h2 id="mctt-title">Modern Clean Tabbed Tube</h2>
-        <p>By xXSalamanderXx · v3.2.4</p>
+        <p>By xXSalamanderXx · v3.2.5</p>
         <label for="mctt-choice">Default tab on new videos</label>
         <select id="mctt-choice" aria-describedby="mctt-help"></select>
         <p id="mctt-help">Choose 'None' to start with all tabs closed. Changes take effect on next page load.</p>
@@ -7153,11 +7227,11 @@ GM_registerMenuCommand('Modern Clean Tabbed Tube: Settings', () => {
 })();
 
 
-// v3.2.4: cinema-mode column alignment and smooth column travel.
+// v3.2.5: cinema-mode column alignment and smooth column travel.
 (() => {
   const style = document.createElement('style');
   style.id = 'mctt-cinema-layout';
-  style.textContent = "\n/* v3.2.4 cinema-mode layout */\nytd-watch-flexy[tyt-tab=\"\"] #right-tabs .tab-content,\nhtml[data-mctt-glass] ytd-watch-flexy[tyt-tab=\"\"] #right-tabs .tab-content {\n  border: 0 !important; background: transparent !important; box-shadow: none !important;\n  -webkit-backdrop-filter: none !important; backdrop-filter: none !important;\n  min-height: 0 !important; height: 0 !important; flex: 0 0 0 !important; padding: 0 !important;\n}\nytd-watch-flexy[tyt-tab=\"\"] #right-tabs #material-tabs { margin-bottom: 0 !important; }\n\n@media (min-width: 1000px) {\n  ytd-watch-flexy[theater]:not([fullscreen]):not([is-two-columns_]) #columns.ytd-watch-flexy {\n    flex-direction: row !important; flex-wrap: nowrap !important; align-items: flex-start !important;\n  }\n  ytd-watch-flexy[theater]:not([fullscreen]):not([is-two-columns_]) #columns > #primary.ytd-watch-flexy {\n    flex: 1 1 0 !important; min-width: 0 !important; width: auto !important;\n  }\n  ytd-watch-flexy[theater]:not([fullscreen]):not([is-two-columns_]) #columns > #secondary.ytd-watch-flexy {\n    display: block !important; flex: 0 0 var(--ytd-watch-flexy-sidebar-width, 402px) !important;\n    width: var(--ytd-watch-flexy-sidebar-width, 402px) !important; min-width: 0 !important;\n    margin-inline-start: auto !important; box-sizing: border-box;\n  }\n  ytd-watch-flexy[theater]:not([fullscreen]):not([is-two-columns_]) #secondary.ytd-watch-flexy secondary-wrapper {\n    position: relative !important; height: auto !important; max-height: none !important;\n    padding: 0 var(--tyt-secondary-mr, 24px) 0 0 !important; contain: none !important;\n  }\n  ytd-watch-flexy[theater]:not([fullscreen]) #secondary.ytd-watch-flexy {\n    margin-top: var(--mctt-theater-tab-offset, 36px) !important;\n  }\n}\n\n/* Only narrow players receive a measured offset; native layout is otherwise untouched. */\nytd-watch-flexy[data-mctt-center] #movie_player { translate: var(--mctt-center-dx, 0px) 0; }\n";
+  style.textContent = "\n/* v3.2.5 cinema-mode layout */\nytd-watch-flexy[tyt-tab=\"\"] #right-tabs .tab-content,\nhtml[data-mctt-glass] ytd-watch-flexy[tyt-tab=\"\"] #right-tabs .tab-content {\n  border: 0 !important; background: transparent !important; box-shadow: none !important;\n  -webkit-backdrop-filter: none !important; backdrop-filter: none !important;\n  min-height: 0 !important; height: 0 !important; flex: 0 0 0 !important; padding: 0 !important;\n}\nytd-watch-flexy[tyt-tab=\"\"] #right-tabs #material-tabs { margin-bottom: 0 !important; }\n\n@media (min-width: 1000px) {\n  ytd-watch-flexy[theater]:not([fullscreen]):not([is-two-columns_]) #columns.ytd-watch-flexy {\n    flex-direction: row !important; flex-wrap: nowrap !important; align-items: flex-start !important;\n  }\n  ytd-watch-flexy[theater]:not([fullscreen]):not([is-two-columns_]) #columns > #primary.ytd-watch-flexy {\n    flex: 1 1 0 !important; min-width: 0 !important; width: auto !important;\n  }\n  ytd-watch-flexy[theater]:not([fullscreen]):not([is-two-columns_]) #columns > #secondary.ytd-watch-flexy {\n    display: block !important; flex: 0 0 var(--ytd-watch-flexy-sidebar-width, 402px) !important;\n    width: var(--ytd-watch-flexy-sidebar-width, 402px) !important; min-width: 0 !important;\n    margin-inline-start: auto !important; box-sizing: border-box;\n  }\n  ytd-watch-flexy[theater]:not([fullscreen]):not([is-two-columns_]) #secondary.ytd-watch-flexy secondary-wrapper {\n    position: relative !important; height: auto !important; max-height: none !important;\n    padding: 0 var(--tyt-secondary-mr, 24px) 0 0 !important; contain: none !important;\n  }\n  ytd-watch-flexy[theater]:not([fullscreen]) #secondary.ytd-watch-flexy {\n    margin-top: var(--mctt-theater-tab-offset, 36px) !important;\n  }\n}\n\n/* Only narrow players receive a measured offset; native layout is otherwise untouched. */\nytd-watch-flexy[data-mctt-center] #movie_player { translate: var(--mctt-center-dx, 0px) 0; }\n";
   (document.head || document.documentElement).appendChild(style);
 
   const root = document.documentElement;
