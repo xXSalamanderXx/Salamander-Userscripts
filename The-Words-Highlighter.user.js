@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         The-Words-Highlighter
 // @namespace    https://github.com/xXSalamanderXx/Salamander-Userscripts
-// @version      1.0.0
+// @version      1.1.0
 // @description  Highlight your own list of words on every site, with your choice of colour and transparency.
 // @author       xXSalamanderXx
 // @license      MIT
@@ -33,10 +33,11 @@
   ];
   const DEFAULTS = {
     enabled: true,
-    words: [],            // [{text, color: '#rrggbb', opacity: 0..1}]
+    words: [],            // [{text, color: '#rrggbb' | null, opacity: 0..1 | null}]; null = use default
     customColors: [],     // ['#rrggbb']
-    color: '#facc15',     // style for new words
+    color: '#facc15',     // default style, used by every word without its own colour
     opacity: 0.45,
+    excludedSites: [],    // ['youtube.com', ...]; also covers subdomains
     wholeWord: true,
     caseSensitive: false,
   };
@@ -47,15 +48,45 @@
     const raw = GM_getValue(KEY, null);
     const cfg = { ...DEFAULTS, ...(raw && typeof raw === 'object' ? raw : {}) };
     const opacity = v => (Number.isFinite(v) ? Math.min(1, Math.max(0.05, v)) : DEFAULTS.opacity);
+    if (!isHex(cfg.color)) cfg.color = DEFAULTS.color;
+    cfg.color = cfg.color.toLowerCase();
+    cfg.opacity = opacity(cfg.opacity);
     cfg.words = (Array.isArray(cfg.words) ? cfg.words : [])
       .filter(w => w && typeof w.text === 'string' && w.text.trim())
-      .map(w => ({ text: w.text.trim(), color: isHex(w.color) ? w.color.toLowerCase() : DEFAULTS.color, opacity: opacity(w.opacity) }));
-    if (!isHex(cfg.color)) cfg.color = DEFAULTS.color;
-    cfg.opacity = opacity(cfg.opacity);
+      .map(w => {
+        const own = isHex(w.color);
+        return { text: w.text.trim(), color: own ? w.color.toLowerCase() : null, opacity: own ? opacity(w.opacity) : null };
+      });
+    // v1 stored a colour on every word; ones that match the default now follow it.
+    if (!raw?.version) {
+      for (const w of cfg.words) if (w.color === cfg.color && w.opacity === cfg.opacity) w.color = w.opacity = null;
+    }
+    cfg.version = 2;
     cfg.customColors = Array.isArray(cfg.customColors) ? cfg.customColors.filter(isHex) : [];
+    cfg.excludedSites = [...new Set((Array.isArray(cfg.excludedSites) ? cfg.excludedSites : []).map(normalizeSite).filter(Boolean))];
     return cfg;
   };
   function isHex(value) { return typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value); }
+
+  // "https://www.YouTube.com/watch" -> "youtube.com"
+  function normalizeSite(value) {
+    if (typeof value !== 'string') return '';
+    return value.trim().toLowerCase()
+      .replace(/^[a-z][a-z0-9+.-]*:\/\//, '')
+      .replace(/[/?#].*$/, '')
+      .replace(/:\d+$/, '')
+      .replace(/^\*\./, '')
+      .replace(/^www\./, '')
+      .replace(/\.$/, '');
+  }
+  // This frame's host, plus the hosts of the pages it is embedded in (Chromium exposes these).
+  const pageHosts = [location.hostname, ...[...(location.ancestorOrigins || [])].map(o => {
+    try { return new URL(o).hostname; } catch { return ''; }
+  })].map(h => h.toLowerCase()).filter(Boolean);
+  const siteMatches = (host, site) => host === site || host.endsWith('.' + site);
+  const exclusionsFor = sites => sites.filter(site => pageHosts.some(host => siteMatches(host, site)));
+  const isExcluded = () => exclusionsFor(config.excludedSites).length > 0;
+  const effective = w => (w.color ? w : config);
   let config = load();
   const save = () => { GM_setValue(KEY, config); apply(); };
 
@@ -84,20 +115,20 @@
     }`;
   const updatePageStyle = () => {
     pageStyle.textContent = BASE_CSS + config.words.map((w, i) =>
-      `${TAG}[data-twh="${i}"]{--twh-bg:${fill(w.color, w.opacity)};--twh-bd:${stroke(w.color, w.opacity)}}`).join('');
+      `${TAG}[data-twh="${i}"]{--twh-bg:${fill(effective(w).color, effective(w).opacity)};--twh-bd:${stroke(effective(w).color, effective(w).opacity)}}`).join('');
     if (!pageStyle.isConnected) (document.head || document.documentElement).append(pageStyle);
   };
 
   // ---------- matching ----------
   const SKIP = new Set(['script', 'style', 'noscript', 'textarea', 'input', 'select', 'option', 'template',
-    'iframe', 'canvas', 'svg', 'math', 'video', 'audio', 'object', 'embed', TAG]);
+    'iframe', 'canvas', 'svg', 'math', 'video', 'audio', 'object', 'embed', 'head', 'title', TAG]);
   const SKIP_SELECTOR = [...SKIP].join(',') + ',[contenteditable]:not([contenteditable="false"]),#twh-root';
   const ours = new WeakSet(); // text nodes created by wrapping, so mutations can ignore them
   let matcher = null;         // {re, test, lookup, norm}
 
   const buildMatcher = () => {
     matcher = null;
-    if (!config.enabled || !config.words.length) return;
+    if (!config.enabled || !config.words.length || isExcluded()) return;
     const norm = config.caseSensitive ? s => s : s => s.toLocaleLowerCase();
     const lookup = new Map();
     config.words.forEach((w, i) => { if (!lookup.has(norm(w.text))) lookup.set(norm(w.text), i); });
@@ -217,11 +248,30 @@
     for (const p of parents) p?.normalize();
   };
 
+  // Queue a full pass. Already-highlighted text is skipped, so repeat passes are cheap.
+  const rescan = () => {
+    if (!matcher) return;
+    pendingRoots.add(document.body || document.documentElement);
+    schedule();
+  };
+
+  // Allowance for slow pages: some content arrives without a DOM mutation we can
+  // see (late hydration, text set before we observed, restored from bfcache), so
+  // do extra passes on load and over the first ~20 seconds.
+  let lateTimers = [];
+  const scheduleLatePasses = () => {
+    lateTimers.forEach(clearTimeout);
+    lateTimers = [1500, 4000, 9000, 20000].map(ms => setTimeout(rescan, ms));
+  };
+  addEventListener('load', rescan);
+  addEventListener('pageshow', e => { if (e.persisted) rescan(); });
+  document.addEventListener('DOMContentLoaded', rescan);
+
   let signature = '';
   function apply() {
     updatePageStyle();
-    // Only rescan when the words or match options change, not when a colour does.
-    const next = JSON.stringify([config.enabled, config.wholeWord, config.caseSensitive, config.words.map(w => w.text)]);
+    // Only rescan when the words, options or exclusion change, not when a colour does.
+    const next = JSON.stringify([config.enabled, isExcluded(), config.wholeWord, config.caseSensitive, config.words.map(w => w.text)]);
     if (next === signature) return;
     signature = next;
     observer.disconnect();
@@ -229,10 +279,11 @@
     pendingTexts = [];
     unwrapAll();
     buildMatcher();
-    if (!matcher || !document.body) return;
-    observer.observe(document.body, { childList: true, subtree: true, characterData: true });
-    pendingRoots.add(document.body);
-    schedule();
+    if (!matcher) return;
+    // Observe <html>, not <body>, so pages that swap out <body> while loading stay covered.
+    observer.observe(document.documentElement, { childList: true, subtree: true, characterData: true });
+    rescan();
+    scheduleLatePasses();
   }
 
   // ---------- settings panel (top frame only) ----------
@@ -321,6 +372,18 @@
     .remove:hover { background: var(--edge); color: var(--text); }
     .options label { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 4px 0; cursor: pointer; }
     .options small { display: block; color: var(--muted); font-size: 12px; }
+    .mode-actions { display: flex; gap: 6px; }
+    .own { font-size: 10px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--muted);
+      padding: 1px 5px; margin-left: 2px; border-radius: 6px; border: 1px solid var(--edge); }
+    .hint { margin: 0 0 10px; color: var(--muted); font-size: 12px; }
+    .banner { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px;
+      padding: 10px 12px; border-radius: 12px; font-size: 13px;
+      background: color-mix(in srgb, #f59e0b 16%, transparent); border: 1px solid color-mix(in srgb, #f59e0b 45%, transparent); }
+    .sites { margin-top: 10px; }
+    .site { padding: 4px 4px 4px 10px; border-radius: 999px; border: 1px solid var(--edge); background: var(--bg); font-size: 13px; }
+    .add.small input { padding: 8px 10px; }
+    .add.small .primary { padding: 8px 14px; }
+    #excludeHere { margin-top: 8px; }
     footer { margin-top: 12px; text-align: center; color: var(--muted); font-size: 12px; }
     kbd { font: 11px ui-monospace, monospace; padding: 1px 5px; border-radius: 5px; border: 1px solid var(--edge); background: var(--card); }
   </style>
@@ -335,6 +398,11 @@
         </div>
       </header>
 
+      <div class="banner" id="banner" hidden>
+        <span id="bannerText"></span>
+        <button type="button" class="ghost" id="unexclude">Turn back on</button>
+      </div>
+
       <form class="add" id="add">
         <input id="word" placeholder="Add a word or phrase…" autocomplete="off" aria-label="Word or phrase to highlight">
         <button class="primary" type="submit">Add</button>
@@ -343,8 +411,12 @@
       <div class="card">
         <div class="card-head">
           <span id="mode"></span>
-          <button type="button" class="ghost" id="done" hidden>Done</button>
+          <span class="mode-actions">
+            <button type="button" class="ghost" id="useDefault" hidden>Use default</button>
+            <button type="button" class="ghost" id="done" hidden>Done</button>
+          </span>
         </div>
+        <p class="hint" id="modeHint"></p>
         <div class="label">Default colors</div>
         <div class="swatches" id="defaults"></div>
         <div class="label">Custom colors</div>
@@ -365,7 +437,19 @@
       <div class="card">
         <div class="card-head"><span class="label" style="margin:0">Your words <span id="count"></span></span></div>
         <ul id="list"></ul>
-        <p class="empty" id="emptyWords">No words yet. Add one above. Click a word to change its color.</p>
+        <p class="empty" id="emptyWords">No words yet. Add one above.</p>
+        <p class="hint" id="wordsHint" style="margin:10px 0 0">Click a word to give it its own color instead of the default.</p>
+      </div>
+
+      <div class="card">
+        <div class="label">Excluded sites</div>
+        <p class="hint">No highlighting on these sites or their subdomains.</p>
+        <form class="add small" id="addSite">
+          <input id="site" placeholder="e.g. youtube.com" autocomplete="off" spellcheck="false" aria-label="Site to exclude">
+          <button class="primary" type="submit">Exclude</button>
+        </form>
+        <button type="button" class="ghost" id="excludeHere"></button>
+        <ul class="sites" id="sites"></ul>
       </div>
 
       <div class="card options">
@@ -396,9 +480,17 @@
     const root = host.attachShadow({ mode: 'closed' });
     root.innerHTML = trustedHTML(PANEL_HTML);
     const $ = id => root.getElementById(id);
-    let editing = null; // index of the word being edited, or null for "new words"
+    let editing = null; // index of the word being edited, or null for the default colour
 
-    const current = () => (editing === null ? config : config.words[editing]);
+    // Style shown in the controls: the default, or the edited word's own/inherited style.
+    const current = () => (editing === null ? config : effective(config.words[editing]));
+    // Change the default, or give the edited word its own style (starting from the default).
+    const setStyle = (key, value) => {
+      if (editing === null) { config[key] = value; return; }
+      const w = config.words[editing];
+      if (!w.color) { w.color = config.color; w.opacity = config.opacity; }
+      w[key] = value;
+    };
 
     const swatch = (color, label, removable) => {
       const b = document.createElement('button');
@@ -429,7 +521,7 @@
     };
 
     const setColor = color => {
-      current().color = color.toLowerCase();
+      setStyle('color', color.toLowerCase());
       save();
       render();
     };
@@ -437,17 +529,48 @@
     const render = () => {
       if (editing !== null && !config.words[editing]) editing = null;
       const style = current();
+      const editedWord = editing === null ? null : config.words[editing];
       $('enabled').checked = config.enabled;
+      const blockers = exclusionsFor(config.excludedSites);
+      $('banner').hidden = !blockers.length;
+      $('bannerText').textContent = `Highlighting is off here: ${blockers.join(', ')} is excluded.`;
+      const here = normalizeSite(location.hostname);
+      $('excludeHere').hidden = !here || blockers.length > 0;
+      $('excludeHere').textContent = `Exclude this site (${here})`;
+      $('sites').replaceChildren(...config.excludedSites.map(site => {
+        const li = document.createElement('li');
+        li.className = 'site';
+        const name = document.createElement('span');
+        name.textContent = site;
+        const remove = document.createElement('button');
+        remove.type = 'button';
+        remove.className = 'remove';
+        remove.textContent = '×';
+        remove.setAttribute('aria-label', `Stop excluding ${site}`);
+        remove.addEventListener('click', () => {
+          config.excludedSites = config.excludedSites.filter(x => x !== site);
+          save();
+          render();
+        });
+        li.append(name, remove);
+        return li;
+      }));
       $('wholeWord').checked = config.wholeWord;
       $('caseSensitive').checked = config.caseSensitive;
       $('mode').replaceChildren();
-      if (editing === null) $('mode').textContent = 'Style for new words';
-      else {
+      if (editing === null) {
+        $('mode').append(Object.assign(document.createElement('b'), { textContent: 'Default color' }));
+        $('modeHint').textContent = 'Used by every word that does not have its own color.';
+      } else {
         const b = document.createElement('b');
-        b.textContent = `"${style.text}"`;
-        $('mode').append('Editing ', b);
+        b.textContent = `"${editedWord.text}"`;
+        $('mode').append('Color for ', b);
+        $('modeHint').textContent = editedWord.color
+          ? 'This word has its own color. "Use default" puts it back.'
+          : 'This word uses the default color. Pick a color to give it its own.';
       }
       $('done').hidden = editing === null;
+      $('useDefault').hidden = !editedWord?.color;
 
       $('defaults').replaceChildren(...DEFAULT_COLORS.map(([name, c]) => swatch(c, name, false)));
       $('customs').replaceChildren(...config.customColors.map(c => swatch(c, `Custom ${c}`, true)));
@@ -468,6 +591,7 @@
 
       $('count').textContent = config.words.length ? `(${config.words.length})` : '';
       $('emptyWords').hidden = config.words.length > 0;
+      $('wordsHint').hidden = !config.words.length;
       $('list').replaceChildren(...config.words.map((w, i) => {
         const li = document.createElement('li');
         li.setAttribute('aria-current', String(i === editing));
@@ -478,8 +602,15 @@
         const chip = document.createElement('span');
         chip.className = 'hl';
         chip.textContent = w.text;
-        paint(chip, w);
+        paint(chip, effective(w));
         word.append(chip);
+        if (w.color) {
+          const own = document.createElement('span');
+          own.className = 'own';
+          own.textContent = 'own';
+          own.title = 'Has its own color';
+          word.append(own);
+        }
         word.addEventListener('click', () => { editing = editing === i ? null : i; render(); });
         const remove = document.createElement('button');
         remove.type = 'button';
@@ -510,8 +641,7 @@
       const norm = config.caseSensitive ? s => s : s => s.toLocaleLowerCase();
       const existing = config.words.findIndex(w => norm(w.text) === norm(text));
       if (existing === -1) {
-        const base = editing === null ? config : config.words[editing];
-        config.words.push({ text, color: base.color, opacity: base.opacity });
+        config.words.push({ text, color: null, opacity: null }); // follows the default
         editing = null;
         save();
       } else {
@@ -521,8 +651,33 @@
       render();
     });
     $('done').addEventListener('click', () => { editing = null; render(); });
+    $('useDefault').addEventListener('click', () => {
+      const w = config.words[editing];
+      if (w) { w.color = w.opacity = null; save(); }
+      render();
+    });
+    const addSite = value => {
+      const site = normalizeSite(value);
+      if (!site || !/^[a-z0-9.-]+$/.test(site) || !site.includes('.') && site !== 'localhost') return false;
+      if (!config.excludedSites.includes(site)) config.excludedSites.push(site);
+      save();
+      render();
+      return true;
+    };
+    $('addSite').addEventListener('submit', e => {
+      e.preventDefault();
+      if (addSite($('site').value)) $('site').value = '';
+      else $('site').select();
+    });
+    $('excludeHere').addEventListener('click', () => addSite(location.hostname));
+    $('unexclude').addEventListener('click', () => {
+      const blockers = exclusionsFor(config.excludedSites);
+      config.excludedSites = config.excludedSites.filter(x => !blockers.includes(x));
+      save();
+      render();
+    });
     $('picker').addEventListener('input', e => {
-      current().color = e.target.value.toLowerCase();
+      setStyle('color', e.target.value.toLowerCase());
       $('hex').textContent = e.target.value.toUpperCase();
       paint($('sample'), current());
       save();
@@ -535,7 +690,7 @@
       render();
     });
     $('opacity').addEventListener('input', e => {
-      current().opacity = Number(e.target.value) / 100;
+      setStyle('opacity', Number(e.target.value) / 100);
       $('opv').textContent = `${e.target.value}%`;
       paint($('sample'), current());
       save();
