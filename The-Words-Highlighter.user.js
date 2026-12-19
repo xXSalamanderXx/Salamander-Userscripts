@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         The-Words-Highlighter
 // @namespace    https://github.com/xXSalamanderXx/Salamander-Userscripts
-// @version      1.4.0
+// @version      1.4.1
 // @description  Highlight your own list of words on every site, with your choice of colour and transparency.
 // @author       xXSalamanderXx
 // @license      MIT
@@ -26,6 +26,7 @@
   'use strict';
 
   const KEY = 'twh-config';
+  const VERSION = '1.4.1'; // fallback if the userscript manager does not expose GM_info
   const TAG = 'twh-hl';
   const DEFAULT_COLORS = [
     ['Red', '#ef4444'], ['Pink', '#ec4899'], ['Orange', '#f97316'],
@@ -316,7 +317,9 @@
     header { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }
     .logo { width: 36px; height: 36px; border-radius: 10px; flex: none; display: grid; place-items: center;
       font-weight: 800; font-size: 14px; color: #222; background: #facc15aa; box-shadow: inset 0 0 0 1.5px #b8920c; }
-    h2 { margin: 0; font-size: 16px; }
+    h2 { margin: 0; font-size: 16px; display: flex; align-items: center; gap: 6px; }
+    .version { font-size: 10px; font-weight: 600; line-height: 1; color: var(--muted); padding: 3px 6px;
+      border-radius: 999px; border: 1px solid var(--edge); font-variant-numeric: tabular-nums; }
     header p { margin: 0; color: var(--muted); font-size: 12px; }
     .head-actions { margin-left: auto; display: flex; align-items: center; gap: 8px; }
     button, input { font: inherit; color: inherit; }
@@ -430,7 +433,7 @@
     <section class="panel" role="dialog" aria-modal="true" aria-labelledby="title">
       <header>
         <div class="logo" aria-hidden="true">Aa</div>
-        <div><h2 id="title">The Words Highlighter</h2><p>Your words, highlighted on every site</p></div>
+        <div><h2 id="title">The Words Highlighter <span class="version" id="version"></span></h2><p>Your words, highlighted on every site</p></div>
         <div class="head-actions">
           <input type="checkbox" class="switch" id="enabled" role="switch" aria-label="Highlighting on">
           <button type="button" class="icon" id="close" aria-label="Close">×</button>
@@ -549,6 +552,7 @@
     const root = host.attachShadow({ mode: 'closed' });
     root.innerHTML = trustedHTML(PANEL_HTML);
     const $ = id => root.getElementById(id);
+    $('version').textContent = `v${typeof GM_info !== 'undefined' && GM_info?.script?.version || VERSION}`;
     let editing = null; // index of the word being edited, or null for the default colour
 
     // Undo/redo history for removals and colour resets (kept while the panel is open).
