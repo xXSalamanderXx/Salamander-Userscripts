@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         The-Words-Highlighter
 // @namespace    https://github.com/xXSalamanderXx/Salamander-Userscripts
-// @version      1.2.1
+// @version      1.3.0
 // @description  Highlight your own list of words on every site, with your choice of colour and transparency.
 // @author       xXSalamanderXx
 // @license      MIT
@@ -378,10 +378,14 @@
       font-size: 11px; font-weight: 600; white-space: nowrap; }
     .reset:hover { color: var(--text); border-color: var(--accent); }
     .reset svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
-    .toast { position: sticky; bottom: 0; z-index: 1; display: flex; align-items: center; gap: 12px; margin-top: 12px;
-      padding: 10px 10px 10px 14px; border-radius: 14px; background: var(--text); color: var(--bg);
-      box-shadow: 0 10px 30px rgba(0,0,0,.35); font-size: 13px; animation: rise .16s ease-out; }
-    .toast span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .toast { position: sticky; bottom: 0; z-index: 1; margin-top: 12px; padding: 10px 10px 8px 14px; border-radius: 14px;
+      background: var(--text); color: var(--bg); box-shadow: 0 10px 30px rgba(0,0,0,.35); font-size: 13px; animation: rise .16s ease-out; }
+    .toast-row { display: flex; align-items: center; gap: 10px; }
+    #toastText { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    #toastSecs { font-size: 12px; opacity: .65; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .toast-foot { margin-top: 6px; padding-top: 6px; border-top: 1px solid color-mix(in srgb, var(--bg) 18%, transparent);
+      font-size: 11px; opacity: .7; }
+    .toast kbd { border-color: color-mix(in srgb, var(--bg) 30%, transparent); background: transparent; color: inherit; }
     .toast button { border: 0; border-radius: 9px; padding: 6px 12px; background: var(--accent); color: #fff; font-weight: 700; }
     .toast button:hover { filter: brightness(1.1); }
     .hint { margin: 0 0 10px; color: var(--muted); font-size: 12px; }
@@ -395,7 +399,7 @@
     #excludeHere { margin-top: 8px; }
     footer { margin-top: 12px; text-align: center; color: var(--muted); font-size: 12px; }
     .support { margin-top: 14px; padding: 14px; border-radius: 16px; background: var(--card); border: 1px solid var(--edge); }
-    .support-title { display: flex; align-items: center; gap: 8px; font-weight: 700; margin-bottom: 10px; }
+    .support-title { display: flex; align-items: center; justify-content: center; gap: 8px; font-weight: 700; margin-bottom: 10px; }
     .heart { width: 16px; height: 16px; fill: #ff4d6d; flex: none; }
     /* Official Buy Me a Coffee button artwork (545x153), shown at its native aspect ratio. */
     .bmc { display: block; width: fit-content; margin: 0 auto; line-height: 0; border-radius: 8px;
@@ -429,7 +433,7 @@
         <button class="primary" type="submit">Add</button>
       </form>
 
-      <div class="card">
+      <div class="card" id="styleCard">
         <div class="card-head">
           <span id="mode"></span>
           <span class="mode-actions">
@@ -492,7 +496,14 @@
       </section>
       <footer>Open this panel any time with <kbd>Alt</kbd> + <kbd>Shift</kbd> + <kbd>H</kbd></footer>
       <p class="open-source">This is an Open Source project. Inspect the code here: <a href="https://github.com/xXSalamanderXx/Salamander-Userscripts" target="_blank" rel="noopener noreferrer">GitHub</a>.</p>
-      <div class="toast" id="toast" role="status" hidden><span id="toastText"></span><button type="button" id="undo">Undo</button></div>
+      <div class="toast" id="toast" hidden>
+        <div class="toast-row">
+          <span id="toastText" role="status"></span>
+          <span id="toastSecs" aria-hidden="true"></span>
+          <button type="button" id="undo">Undo</button>
+        </div>
+        <div class="toast-foot" id="toastFoot"></div>
+      </div>
     </section>
   </div>`;
 
@@ -512,36 +523,71 @@
     const $ = id => root.getElementById(id);
     let editing = null; // index of the word being edited, or null for the default colour
 
-    // One-step undo for removals and colour resets, shown as a toast for a few seconds.
-    let undoAction = null;
+    // Undo/redo history for removals and colour resets (kept while the panel is open).
+    // Each entry re-applies or reverts itself by name, so it stays correct as lists change.
+    const undoStack = [];
+    const redoStack = [];
+    const TOAST_SECONDS = 7;
+    const isMac = /Mac|iPhone|iPad/.test(navigator.userAgentData?.platform || navigator.platform || '');
     let toastTimer = 0;
-    const hideToast = () => { clearTimeout(toastTimer); undoAction = null; $('toast').hidden = true; };
-    const offerUndo = (text, restore) => {
-      undoAction = restore;
+    let toastLeft = 0;
+    let toastMode = 'undo';
+    const keys = list => list.map(k => `<kbd>${k}</kbd>`).join(isMac ? '' : '+');
+    $('toastFoot').innerHTML = trustedHTML(isMac
+      ? `Shortcuts: ${keys(['⌘', 'Z'])} undo · ${keys(['⇧', '⌘', 'Z'])} redo`
+      : `Shortcuts: ${keys(['Ctrl', 'Z'])} undo · ${keys(['Ctrl', 'Shift', 'Z'])} or ${keys(['Ctrl', 'Y'])} redo`);
+    const hideToast = () => { clearInterval(toastTimer); $('toast').hidden = true; };
+    const showToast = (text, mode) => {
+      toastMode = mode;
       $('toastText').textContent = text;
+      $('undo').textContent = mode === 'undo' ? 'Undo' : 'Redo';
+      toastLeft = TOAST_SECONDS;
+      $('toastSecs').textContent = `${toastLeft}s`;
       $('toast').hidden = false;
-      clearTimeout(toastTimer);
-      toastTimer = setTimeout(hideToast, 7000);
+      clearInterval(toastTimer);
+      toastTimer = setInterval(() => {
+        toastLeft--;
+        if (toastLeft <= 0) hideToast();
+        else $('toastSecs').textContent = `${toastLeft}s`;
+      }, 1000);
     };
-    const undo = () => {
-      const restore = undoAction;
-      hideToast();
-      if (!restore) return;
-      restore();
+    const commit = () => { editing = null; save(); render(); };
+    // Run an action now and remember how to undo it.
+    const act = (label, apply, revert) => {
+      apply();
+      undoStack.push({ label, apply, revert });
+      if (undoStack.length > 50) undoStack.shift();
+      redoStack.length = 0;
       save();
       render();
+      showToast(label, 'undo');
     };
+    const undo = () => {
+      const entry = undoStack.pop();
+      if (!entry) return;
+      entry.revert();
+      redoStack.push(entry);
+      commit();
+      showToast(`Undone: ${entry.label}`, 'redo');
+    };
+    const redo = () => {
+      const entry = redoStack.pop();
+      if (!entry) return;
+      entry.apply();
+      undoStack.push(entry);
+      commit();
+      showToast(entry.label, 'undo');
+    };
+    const sameText = (a, b) => (config.caseSensitive ? a === b : a.toLocaleLowerCase() === b.toLocaleLowerCase());
+    const findWord = text => config.words.find(w => sameText(w.text, text));
     const resetWord = i => {
       const w = config.words[i];
       if (!w?.color) return;
+      const { text } = w;
       const before = { color: w.color, opacity: w.opacity };
-      w.color = w.opacity = null;
-      save();
-      render();
-      offerUndo(`"${w.text}" now uses the default color`, () => {
-        const again = config.words.find(x => x.text === w.text);
-        if (again) Object.assign(again, before);
-      });
+      act(`"${text}" now uses the default color`,
+        () => { const x = findWord(text); if (x) x.color = x.opacity = null; },
+        () => { const x = findWord(text); if (x) Object.assign(x, before); });
     };
 
     // Style shown in the controls: the default, or the edited word's own/inherited style.
@@ -569,14 +615,12 @@
         del.setAttribute('role', 'button');
         del.setAttribute('aria-label', `Remove ${label}`);
         const removeColor = () => {
-          const at = config.customColors.findIndex(c => c.toLowerCase() === color.toLowerCase());
+          const c = color.toLowerCase();
+          const at = config.customColors.indexOf(c);
           if (at === -1) return;
-          config.customColors.splice(at, 1);
-          save();
-          render();
-          offerUndo(`Removed custom color ${color.toUpperCase()}`, () => {
-            if (!config.customColors.includes(color)) config.customColors.splice(at, 0, color);
-          });
+          act(`Removed custom color ${c.toUpperCase()}`,
+            () => { config.customColors = config.customColors.filter(x => x !== c); },
+            () => { if (!config.customColors.includes(c)) config.customColors.splice(at, 0, c); });
         };
         del.addEventListener('click', e => { e.stopPropagation(); removeColor(); });
         b.addEventListener('keydown', e => { if (e.key === 'Delete' || e.key === 'Backspace') removeColor(); });
@@ -616,12 +660,9 @@
         remove.setAttribute('aria-label', `Stop excluding ${site}`);
         remove.addEventListener('click', () => {
           const at = config.excludedSites.indexOf(site);
-          config.excludedSites = config.excludedSites.filter(x => x !== site);
-          save();
-          render();
-          offerUndo(`${site} is no longer excluded`, () => {
-            if (!config.excludedSites.includes(site)) config.excludedSites.splice(at, 0, site);
-          });
+          act(`${site} is no longer excluded`,
+            () => { config.excludedSites = config.excludedSites.filter(x => x !== site); },
+            () => { if (!config.excludedSites.includes(site)) config.excludedSites.splice(at, 0, site); });
         });
         li.append(name, remove);
         return li;
@@ -665,6 +706,7 @@
       $('wordsHint').hidden = !config.words.length;
       $('list').replaceChildren(...config.words.map((w, i) => {
         const li = document.createElement('li');
+        li.dataset.wordRow = '';
         li.setAttribute('aria-current', String(i === editing));
         const word = document.createElement('button');
         word.type = 'button';
@@ -695,17 +737,11 @@
         remove.textContent = '×';
         remove.setAttribute('aria-label', `Remove ${w.text}`);
         remove.addEventListener('click', () => {
-          const [gone] = config.words.splice(i, 1);
-          if (editing === i) editing = null;
-          else if (editing > i) editing--;
-          save();
-          render();
-          offerUndo(`Removed "${gone.text}"`, () => {
-            const norm = config.caseSensitive ? t => t : t => t.toLocaleLowerCase();
-            if (!config.words.some(x => norm(x.text) === norm(gone.text))) {
-              config.words.splice(Math.min(i, config.words.length), 0, gone);
-            }
-          });
+          const gone = { ...w };
+          editing = null;
+          act(`Removed "${gone.text}"`,
+            () => { config.words = config.words.filter(x => !sameText(x.text, gone.text)); },
+            () => { if (!findWord(gone.text)) config.words.splice(Math.min(i, config.words.length), 0, { ...gone }); });
         });
         li.append(remove);
         return li;
@@ -735,7 +771,16 @@
     });
     $('done').addEventListener('click', () => { editing = null; render(); });
     $('useDefault').addEventListener('click', () => resetWord(editing));
-    $('undo').addEventListener('click', undo);
+    $('undo').addEventListener('click', () => (toastMode === 'undo' ? undo() : redo()));
+    // Clicking anywhere outside the colour controls and the word list deselects the word.
+    root.addEventListener('click', e => {
+      if (editing === null) return;
+      const path = e.composedPath();
+      // Word rows are re-created on render, so test a marker rather than DOM containment.
+      if (path.includes($('styleCard')) || path.includes($('toast')) || path.some(n => n.dataset?.wordRow !== undefined)) return;
+      editing = null;
+      render();
+    });
     const addSite = value => {
       const site = normalizeSite(value);
       if (!site || !/^[a-z0-9.-]+$/.test(site) || !site.includes('.') && site !== 'localhost') return false;
@@ -788,12 +833,15 @@
       root.addEventListener(type, e => {
         e.stopPropagation();
         if (type !== 'keydown') return;
-        if (e.key === 'Escape') close();
-        const typing = e.composedPath()[0]?.matches?.('input:not([type=range]):not([type=checkbox]):not([type=color])');
-        if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z' && !typing && undoAction) {
-          e.preventDefault();
-          undo();
+        if (e.key === 'Escape') {
+          if (editing !== null) { editing = null; render(); } else close();
+          return;
         }
+        const typing = e.composedPath()[0]?.matches?.('input:not([type=range]):not([type=checkbox]):not([type=color])');
+        if (typing || !(e.ctrlKey || e.metaKey) || e.altKey) return;
+        const key = e.key.toLowerCase();
+        if (key === 'z' && !e.shiftKey) { e.preventDefault(); undo(); }
+        else if ((key === 'z' && e.shiftKey) || (key === 'y' && !isMac)) { e.preventDefault(); redo(); }
       });
     }
 
