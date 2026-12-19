@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YOUTUBE-Modern-Clean-Tabbed-Tube
 // @namespace    https://github.com/xXSalamanderXx/Salamander-Userscripts
-// @version      3.2.9
+// @version      3.2.10
 // @description  Rounded YouTube tabs with a configurable default panel.
 // @updateURL    https://raw.githubusercontent.com/xXSalamanderXx/Salamander-Userscripts/main/YOUTUBE-Modern-Clean-Tabbed-Tube.user.js
 // @downloadURL  https://raw.githubusercontent.com/xXSalamanderXx/Salamander-Userscripts/main/YOUTUBE-Modern-Clean-Tabbed-Tube.user.js
@@ -6722,7 +6722,8 @@ GM_registerMenuCommand('Modern Clean Tabbed Tube: Settings', () => {
       :host([data-theme="dark"]) { color-scheme:dark; --surface:#212121; --text:#f5f5f5; --muted:#b8b8b8; --control:#343434; --edge:#484848; }
       dialog { width:min(620px,calc(100vw - 24px)); box-sizing:border-box; padding:18px; max-height:calc(100dvh - 24px); overflow:auto; border-radius:24px; border:1px solid var(--edge); background:var(--surface); color:var(--text); box-shadow:0 20px 65px #0005; font:14px/1.5 Roboto,Arial,sans-serif; }
       dialog::backdrop { background:#0009; }
-      h2 { margin:0; font-size:21px; line-height:1.25; }
+      h2 { margin:0; font-size:21px; line-height:1.25; display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
+      .version { font-size:11px; font-weight:600; line-height:1; color:var(--muted); padding:3px 7px; border-radius:999px; border:1px solid var(--edge); font-variant-numeric:tabular-nums; }
       p { color:var(--muted); margin:6px 0 18px; }
       label { display:block; font-weight:600; margin-bottom:6px; }
       select,button { font:inherit; color:inherit; border:1px solid var(--edge); background:var(--control); border-radius:999px; padding:7px 12px; }
@@ -6761,8 +6762,8 @@ GM_registerMenuCommand('Modern Clean Tabbed Tube: Settings', () => {
     </style>
     <dialog aria-labelledby="mctt-title">
       <form>
-        <h2 id="mctt-title">Modern Clean Tabbed Tube</h2>
-        <p>By xXSalamanderXx · v${typeof GM_info !== 'undefined' ? GM_info.script.version : '3.2.9'}</p>
+        <h2 id="mctt-title">Modern Clean Tabbed Tube <span class="version">v${typeof GM_info !== 'undefined' && GM_info?.script?.version || '3.2.10'}</span></h2>
+        <p>By xXSalamanderXx</p>
         <label for="mctt-choice">Default tab on new videos</label>
         <select id="mctt-choice" aria-describedby="mctt-help"></select>
         <p id="mctt-help">Choose 'None' to start with all tabs closed. Changes take effect on next page load.</p>
