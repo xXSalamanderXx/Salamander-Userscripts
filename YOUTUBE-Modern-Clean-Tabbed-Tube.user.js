@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YOUTUBE-Modern-Clean-Tabbed-Tube
 // @namespace    https://github.com/xXSalamanderXx/Salamander-Userscripts
-// @version      3.2.8
+// @version      3.2.9
 // @description  Rounded YouTube tabs with a configurable default panel.
 // @updateURL    https://raw.githubusercontent.com/xXSalamanderXx/Salamander-Userscripts/main/YOUTUBE-Modern-Clean-Tabbed-Tube.user.js
 // @downloadURL  https://raw.githubusercontent.com/xXSalamanderXx/Salamander-Userscripts/main/YOUTUBE-Modern-Clean-Tabbed-Tube.user.js
@@ -6762,7 +6762,7 @@ GM_registerMenuCommand('Modern Clean Tabbed Tube: Settings', () => {
     <dialog aria-labelledby="mctt-title">
       <form>
         <h2 id="mctt-title">Modern Clean Tabbed Tube</h2>
-        <p>By xXSalamanderXx · v3.2.8</p>
+        <p>By xXSalamanderXx · v${typeof GM_info !== 'undefined' ? GM_info.script.version : '3.2.9'}</p>
         <label for="mctt-choice">Default tab on new videos</label>
         <select id="mctt-choice" aria-describedby="mctt-help"></select>
         <p id="mctt-help">Choose 'None' to start with all tabs closed. Changes take effect on next page load.</p>
@@ -7221,22 +7221,42 @@ GM_registerMenuCommand('Modern Clean Tabbed Tube: Settings', () => {
     }
     return outer;
   };
+  const unhide = target => {
+    target.removeAttribute('data-mctt-membership-hidden');
+    target.style.removeProperty('display');
+  };
   const hideMembershipButtons = () => {
-    if (!document.documentElement.hasAttribute('data-mctt-hide-membership')) return;
+    frame = 0;
+    if (!document.documentElement.hasAttribute('data-mctt-hide-membership')) {
+      // Setting turned off: give back anything hidden earlier.
+      if (anyHidden) document.querySelectorAll('[data-mctt-membership-hidden]').forEach(unhide);
+      anyHidden = false;
+      return;
+    }
+    const hidden = document.querySelectorAll('[data-mctt-membership-hidden]');
+    const targets = new Set();
     for (const element of document.querySelectorAll(
       'ytd-button-renderer, yt-button-view-model, button, [role="button"]'
     )) {
-      if (isMembershipButton(element)) {
-        const target = outerButton(element);
-        target.setAttribute('data-mctt-membership-hidden', '');
-        target.style.setProperty('display', 'none', 'important');
-      }
+      if (isMembershipButton(element)) targets.add(outerButton(element));
+    }
+    // YouTube recycles elements; unhide ones that are no longer membership buttons.
+    for (const target of hidden) if (!targets.has(target)) unhide(target);
+    for (const target of targets) {
+      if (target.hasAttribute('data-mctt-membership-hidden')) continue;
+      target.setAttribute('data-mctt-membership-hidden', '');
+      target.style.setProperty('display', 'none', 'important');
+      anyHidden = true;
     }
   };
-  const observer = new MutationObserver(() => requestAnimationFrame(hideMembershipButtons));
+  let frame = 0;
+  let anyHidden = false;
+  const schedule = () => { if (!frame) frame = requestAnimationFrame(hideMembershipButtons); };
+  const observer = new MutationObserver(schedule);
   const start = () => {
     hideMembershipButtons();
-    observer.observe(document.documentElement, { childList: true, subtree: true });
+    observer.observe(document.documentElement, { childList: true, subtree: true,
+      attributes: true, attributeFilter: ['data-mctt-hide-membership'] });
   };
   if (document.documentElement) start();
   else document.addEventListener('DOMContentLoaded', start, { once: true });
@@ -7387,6 +7407,7 @@ GM_registerMenuCommand('Modern Clean Tabbed Tube: Settings', () => {
   }, true);
 
   const observed = new WeakSet();
+  const resized = new Set();
   const resize = new ResizeObserver(() => { scheduleAlign(); scheduleCenter(); });
   let watchFrame = 0;
   const watch = () => {
@@ -7403,9 +7424,15 @@ GM_registerMenuCommand('Modern Clean Tabbed Tube: Settings', () => {
         } else { scheduleAlign(); scheduleCenter(); }
       }).observe(host, { attributes: true, attributeFilter: ['theater', 'fullscreen', 'is-two-columns_', 'tyt-tab', 'video-id'] });
     }
-    for (const element of host.querySelectorAll('#movie_player, ytd-watch-metadata #title, ytd-watch-metadata #actions, #material-tabs')) resize.observe(element);
-    scheduleAlign();
-    scheduleCenter();
+    for (const element of resized) {
+      if (!element.isConnected) { resize.unobserve(element); resized.delete(element); }
+    }
+    // New targets get an initial ResizeObserver callback, which schedules align/center.
+    for (const element of host.querySelectorAll('#movie_player, ytd-watch-metadata #title, ytd-watch-metadata #actions, #material-tabs')) {
+      if (resized.has(element)) continue;
+      resized.add(element);
+      resize.observe(element);
+    }
   };
 
   new MutationObserver(() => {
@@ -7413,7 +7440,8 @@ GM_registerMenuCommand('Modern Clean Tabbed Tube: Settings', () => {
   }).observe(root, { childList: true, subtree: true });
   addEventListener('resize', () => { scheduleAlign(); scheduleCenter(); }, { passive: true });
   document.addEventListener('fullscreenchange', scheduleCenter);
-  document.addEventListener('yt-navigate-finish', watch);
-  document.addEventListener('yt-page-data-updated', watch);
-  watch();
+  const refresh = () => { watch(); scheduleAlign(); scheduleCenter(); };
+  document.addEventListener('yt-navigate-finish', refresh);
+  document.addEventListener('yt-page-data-updated', refresh);
+  refresh();
 })();

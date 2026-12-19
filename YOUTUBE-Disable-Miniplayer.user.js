@@ -1,12 +1,13 @@
 // ==UserScript==
 // @name         YOUTUBE-Disable-Miniplayer
 // @namespace    https://github.com/xXSalamanderXx/Salamander-Userscripts
-// @version      1.2.0
+// @version      1.2.1
 // @description  Hides YouTube's miniplayer and stops background playback after leaving a video page.
 // @updateURL    https://raw.githubusercontent.com/xXSalamanderXx/Salamander-Userscripts/main/YOUTUBE-Disable-Miniplayer.user.js
 // @downloadURL  https://raw.githubusercontent.com/xXSalamanderXx/Salamander-Userscripts/main/YOUTUBE-Disable-Miniplayer.user.js
 // @author       xXSalamanderXx
 // @match        *://*.youtube.com/*
+// @exclude      *://music.youtube.com/*
 // @icon         https://www.google.com/s2/favicons?sz=64&domain=youtube.com
 // @grant        none
 // @run-at       document-start

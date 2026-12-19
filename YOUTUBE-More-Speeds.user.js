@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YOUTUBE-More-Speeds
 // @namespace    https://github.com/xXSalamanderXx/Salamander-Userscripts
-// @version      1.1
+// @version      1.1.1
 // @description  Adds a YouTube-style playback speed panel with a 0.25×–16× slider and 24 presets.
 // @updateURL    https://raw.githubusercontent.com/xXSalamanderXx/Salamander-Userscripts/main/YOUTUBE-More-Speeds.user.js
 // @downloadURL  https://raw.githubusercontent.com/xXSalamanderXx/Salamander-Userscripts/main/YOUTUBE-More-Speeds.user.js
@@ -191,8 +191,16 @@
             /playback[-_\s]?speed|speedmaster/i.test(id);
     }
 
+    // Watch each settings menu directly instead of every mutation on the page.
+    const watchedMenus = new WeakSet();
+    const menuObserver = new MutationObserver(() => scheduleSpeedSummary());
+
     function updateSpeedSummary() {
         for (const menu of document.querySelectorAll(MENU)) {
+            if (!watchedMenus.has(menu)) {
+                watchedMenus.add(menu);
+                menuObserver.observe(menu, { subtree: true, childList: true, characterData: true });
+            }
             const player = menu.closest(PLAYER);
             const video = player && getVideo(player);
             if (!video) continue;
@@ -534,23 +542,9 @@
         if (!gear || active.player.contains(gear)) close();
     }, true);
 
-    new MutationObserver(records => {
-        for (const { target, addedNodes } of records) {
-            const element = target instanceof Element ? target : target.parentElement;
-
-            if (element?.closest(MENU) || [...addedNodes].some(node =>
-                node instanceof Element &&
-                (node.matches(MENU) || node.querySelector(MENU))
-            )) {
-                scheduleSpeedSummary();
-                break;
-            }
-        }
-    }).observe(document.body, {
-        subtree: true,
-        childList: true,
-        characterData: true,
-    });
+    // Catch menus created by a new player (the gear-click path also finds them).
+    document.addEventListener('yt-player-updated', scheduleSpeedSummary);
+    document.addEventListener('loadedmetadata', scheduleSpeedSummary, true);
 
     document.addEventListener('ratechange', scheduleSpeedSummary, true);
     document.addEventListener('yt-navigate-finish', scheduleSpeedSummary);
