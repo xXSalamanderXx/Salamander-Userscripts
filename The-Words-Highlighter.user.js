@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         The-Words-Highlighter
 // @namespace    https://github.com/xXSalamanderXx/Salamander-Userscripts
-// @version      1.3.0
+// @version      1.4.0
 // @description  Highlight your own list of words on every site, with your choice of colour and transparency.
 // @author       xXSalamanderXx
 // @license      MIT
@@ -61,7 +61,9 @@
     if (!raw?.version) {
       for (const w of cfg.words) if (w.color === cfg.color && w.opacity === cfg.opacity) w.color = w.opacity = null;
     }
-    cfg.version = 2;
+    // v3 replaced the easily-misread "Match case" switch; start everyone on ignore-case once.
+    if ((raw?.version || 1) < 3) cfg.caseSensitive = false;
+    cfg.version = 3;
     cfg.customColors = Array.isArray(cfg.customColors) ? cfg.customColors.filter(isHex) : [];
     cfg.excludedSites = [...new Set((Array.isArray(cfg.excludedSites) ? cfg.excludedSites : []).map(normalizeSite).filter(Boolean))];
     return cfg;
@@ -129,7 +131,7 @@
   const buildMatcher = () => {
     matcher = null;
     if (!config.enabled || !config.words.length || isExcluded()) return;
-    const norm = config.caseSensitive ? s => s : s => s.toLocaleLowerCase();
+    const norm = config.caseSensitive ? s => s : s => s.toLowerCase();
     const lookup = new Map();
     config.words.forEach((w, i) => { if (!lookup.has(norm(w.text))) lookup.set(norm(w.text), i); });
     const body = [...lookup.keys()]
@@ -138,12 +140,17 @@
       .join('|');
     const source = config.wholeWord ? `(?<![\\p{L}\\p{N}_])(?:${body})(?![\\p{L}\\p{N}_])` : `(?:${body})`;
     const flags = 'u' + (config.caseSensitive ? '' : 'i');
-    matcher = { re: new RegExp(source, 'g' + flags), test: new RegExp(source, flags), lookup, norm };
+    const each = [...lookup].map(([key, index]) =>
+      [new RegExp(`^${key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+')}$`, flags), index]);
+    matcher = { re: new RegExp(source, 'g' + flags), test: new RegExp(source, flags), lookup, norm, each };
   };
 
+  // Which word a match belongs to. The fast path is a map lookup; the fallback
+  // asks each word's own regex, so case rules always agree with the matcher.
   const indexFor = text => {
-    const exact = matcher.lookup.get(matcher.norm(text));
-    return exact ?? matcher.lookup.get(matcher.norm(text.replace(/\s+/g, ' ')));
+    const fast = matcher.lookup.get(matcher.norm(text.replace(/\s+/g, ' ')));
+    if (fast !== undefined) return fast;
+    return matcher.each.find(([re]) => re.test(text))?.[1];
   };
 
   const highlightText = node => {
@@ -373,6 +380,13 @@
     .options label { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 4px 0; cursor: pointer; }
     .options small { display: block; color: var(--muted); font-size: 12px; }
     .mode-actions { display: flex; gap: 6px; }
+    .format { margin: -2px 0 12px; font-size: 12px; color: var(--muted); }
+    .format summary { cursor: pointer; width: fit-content; }
+    .format summary:hover { color: var(--text); }
+    .format p { margin: 8px 0; }
+    .format b { color: var(--text); }
+    .format code { display: block; margin: 4px 0; padding: 6px 10px; border-radius: 8px; background: var(--bg);
+      border: 1px solid var(--edge); color: var(--text); font: 12px ui-monospace, monospace; }
     .reset { display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 8px; margin-left: 2px;
       border-radius: 999px; border: 1px solid var(--edge); background: var(--bg); color: var(--muted);
       font-size: 11px; font-weight: 600; white-space: nowrap; }
@@ -460,7 +474,21 @@
       </div>
 
       <div class="card">
-        <div class="card-head"><span class="label" style="margin:0">Your words <span id="count"></span></span></div>
+        <div class="card-head">
+          <span class="label" style="margin:0">Your words <span id="count"></span></span>
+          <span class="mode-actions">
+            <button type="button" class="ghost" id="importBtn">Import</button>
+            <button type="button" class="ghost" id="exportBtn">Export</button>
+          </span>
+        </div>
+        <input type="file" id="importFile" accept=".txt,text/plain" hidden>
+        <details class="format">
+          <summary>Import file format</summary>
+          <p>A plain <b>.txt</b> file with your words separated by <b>commas</b> or <b>spaces</b>. They don't need to be on new lines.</p>
+          <code>apple, big cat, dog</code>
+          <code>apple cat dog</code>
+          <p>Use commas if any entry has more than one word (like "big cat"); with spaces only, every word is added on its own. Words already in your list are skipped and new ones use the default color. Export saves your list in the comma format, ready to import again.</p>
+        </details>
         <ul id="list"></ul>
         <p class="empty" id="emptyWords">No words yet. Add one above.</p>
         <p class="hint" id="wordsHint" style="margin:10px 0 0">Click a word to give it its own color. "Default" puts it back on the default color.</p>
@@ -483,8 +511,8 @@
           <input type="checkbox" class="switch" id="wholeWord">
         </label>
         <label>
-          <span>Match case<small>"Apple" and "apple" are treated differently</small></span>
-          <input type="checkbox" class="switch" id="caseSensitive">
+          <span>Ignore capital letters<small>"apple" also matches "Apple" and "APPLE"</small></span>
+          <input type="checkbox" class="switch" id="ignoreCase">
         </label>
       </div>
       <section class="support">
@@ -541,6 +569,7 @@
       toastMode = mode;
       $('toastText').textContent = text;
       $('undo').textContent = mode === 'undo' ? 'Undo' : 'Redo';
+      $('undo').hidden = mode === 'none';
       toastLeft = TOAST_SECONDS;
       $('toastSecs').textContent = `${toastLeft}s`;
       $('toast').hidden = false;
@@ -578,7 +607,7 @@
       commit();
       showToast(entry.label, 'undo');
     };
-    const sameText = (a, b) => (config.caseSensitive ? a === b : a.toLocaleLowerCase() === b.toLocaleLowerCase());
+    const sameText = (a, b) => (config.caseSensitive ? a === b : a.toLowerCase() === b.toLowerCase());
     const findWord = text => config.words.find(w => sameText(w.text, text));
     const resetWord = i => {
       const w = config.words[i];
@@ -668,7 +697,7 @@
         return li;
       }));
       $('wholeWord').checked = config.wholeWord;
-      $('caseSensitive').checked = config.caseSensitive;
+      $('ignoreCase').checked = !config.caseSensitive;
       $('mode').replaceChildren();
       if (editing === null) {
         $('mode').append(Object.assign(document.createElement('b'), { textContent: 'Default color' }));
@@ -757,8 +786,7 @@
       e.preventDefault();
       const text = $('word').value.trim().replace(/\s+/g, ' ');
       if (!text) return;
-      const norm = config.caseSensitive ? s => s : s => s.toLocaleLowerCase();
-      const existing = config.words.findIndex(w => norm(w.text) === norm(text));
+      const existing = config.words.findIndex(w => sameText(w.text, text));
       if (existing === -1) {
         config.words.push({ text, color: null, opacity: null }); // follows the default
         editing = null;
@@ -770,6 +798,51 @@
       render();
     });
     $('done').addEventListener('click', () => { editing = null; render(); });
+
+    // Import: commas if the file has any, otherwise spaces (new lines count as separators too).
+    const parseWords = text => {
+      const parts = text.includes(',') ? text.split(/[,\r\n]+/) : text.split(/\s+/);
+      return parts.map(p => p.trim().replace(/^["'“”‘’]+|["'“”‘’]+$/g, '').replace(/\s+/g, ' ')).filter(Boolean);
+    };
+    $('importBtn').addEventListener('click', () => $('importFile').click());
+    $('importFile').addEventListener('change', async e => {
+      const file = e.target.files?.[0];
+      e.target.value = '';
+      if (!file) return;
+      let text;
+      try {
+        text = await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result));
+          reader.onerror = () => reject(reader.error);
+          reader.readAsText(file);
+        });
+      } catch { showToast('Could not read that file.', 'none'); return; }
+      const fresh = [];
+      for (const word of parseWords(text)) {
+        if (!findWord(word) && !fresh.some(x => sameText(x, word))) fresh.push(word);
+      }
+      const found = parseWords(text).length;
+      if (!fresh.length) {
+        showToast(found ? `All ${found} words are already in your list.` : 'No words found. Check the import file format.', 'none');
+        return;
+      }
+      const skipped = found - fresh.length;
+      act(`Imported ${fresh.length} word${fresh.length === 1 ? '' : 's'}${skipped ? ` (${skipped} skipped)` : ''}`,
+        () => { for (const t of fresh) if (!findWord(t)) config.words.push({ text: t, color: null, opacity: null }); },
+        () => { config.words = config.words.filter(w => !fresh.some(t => sameText(t, w.text))); });
+    });
+    $('exportBtn').addEventListener('click', () => {
+      if (!config.words.length) { showToast('No words to export yet.', 'none'); return; }
+      const body = config.words.map(w => w.text.replace(/,/g, ' ')).join(', ');
+      const a = document.createElement('a');
+      a.href = 'data:text/plain;charset=utf-8,' + encodeURIComponent(body + '\n');
+      a.download = 'words-highlighter-words.txt';
+      root.append(a);
+      a.click();
+      a.remove();
+      showToast(`Exported ${config.words.length} word${config.words.length === 1 ? '' : 's'}`, 'none');
+    });
     $('useDefault').addEventListener('click', () => resetWord(editing));
     $('undo').addEventListener('click', () => (toastMode === 'undo' ? undo() : redo()));
     // Clicking anywhere outside the colour controls and the word list deselects the word.
@@ -821,9 +894,10 @@
       save();
     });
     $('opacity').addEventListener('change', render);
-    for (const id of ['enabled', 'wholeWord', 'caseSensitive']) {
+    for (const id of ['enabled', 'wholeWord']) {
       $(id).addEventListener('change', e => { config[id] = e.target.checked; save(); });
     }
+    $('ignoreCase').addEventListener('change', e => { config.caseSensitive = !e.target.checked; save(); });
 
     const close = () => { host.remove(); ui = null; };
     $('close').addEventListener('click', close);
