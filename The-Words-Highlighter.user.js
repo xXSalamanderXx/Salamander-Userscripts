@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         The-Words-Highlighter
 // @namespace    https://github.com/xXSalamanderXx/Salamander-Userscripts
-// @version      1.4.5
+// @version      1.4.6
 // @description  Highlight your own list of words on every site, with your choice of colour and transparency.
 // @author       xXSalamanderXx
 // @license      MIT
@@ -26,7 +26,7 @@
   'use strict';
 
   const KEY = 'twh-config';
-  const VERSION = '1.4.5'; // fallback if the userscript manager does not expose GM_info
+  const VERSION = '1.4.6'; // fallback if the userscript manager does not expose GM_info
   const TAG = 'twh-hl';
   const DEFAULT_COLORS = [
     ['Red', '#ef4444'], ['Pink', '#ec4899'], ['Orange', '#f97316'],
@@ -575,6 +575,7 @@
     const undoStack = [];
     const redoStack = [];
     const TOAST_SECONDS = 7;
+    const INFO_SECONDS = 4;
     const isMac = /Mac|iPhone|iPad/.test(navigator.userAgentData?.platform || navigator.platform || '');
     let toastTimer = 0;
     let toastLeft = 0;
@@ -584,15 +585,20 @@
       ? `Shortcuts: ${keys(['⌘', 'Z'])} undo · ${keys(['⇧', '⌘', 'Z'])} redo`
       : `Shortcuts: ${keys(['Ctrl', 'Z'])} undo · ${keys(['Ctrl', 'Shift', 'Z'])} or ${keys(['Ctrl', 'Y'])} redo`);
     const hideToast = () => { clearInterval(toastTimer); $('toast').hidden = true; };
+    // Undo/redo toasts: button, countdown and shortcut footer for TOAST_SECONDS.
+    // Info toasts (mode 'none'): just the message, for INFO_SECONDS, no countdown.
     const showToast = (text, mode) => {
+      const info = mode === 'none';
       toastMode = mode;
       $('toastText').textContent = text;
       $('undo').textContent = mode === 'undo' ? 'Undo' : 'Redo';
-      $('undo').hidden = mode === 'none';
-      toastLeft = TOAST_SECONDS;
-      $('toastSecs').textContent = `${toastLeft}s`;
+      $('undo').hidden = info;
+      $('toastSecs').hidden = info;
+      $('toastFoot').hidden = info;
       $('toast').hidden = false;
       clearInterval(toastTimer);
+      toastLeft = info ? INFO_SECONDS : TOAST_SECONDS;
+      $('toastSecs').textContent = `${toastLeft}s`;
       toastTimer = setInterval(() => {
         toastLeft--;
         if (toastLeft <= 0) hideToast();
