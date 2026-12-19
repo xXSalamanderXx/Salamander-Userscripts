@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         The-Words-Highlighter
 // @namespace    https://github.com/xXSalamanderXx/Salamander-Userscripts
-// @version      1.4.1
+// @version      1.4.2
 // @description  Highlight your own list of words on every site, with your choice of colour and transparency.
 // @author       xXSalamanderXx
 // @license      MIT
@@ -26,7 +26,7 @@
   'use strict';
 
   const KEY = 'twh-config';
-  const VERSION = '1.4.1'; // fallback if the userscript manager does not expose GM_info
+  const VERSION = '1.4.2'; // fallback if the userscript manager does not expose GM_info
   const TAG = 'twh-hl';
   const DEFAULT_COLORS = [
     ['Red', '#ef4444'], ['Pink', '#ec4899'], ['Orange', '#f97316'],
@@ -385,6 +385,7 @@
     .mode-actions { display: flex; gap: 6px; }
     .format { margin: -2px 0 12px; font-size: 12px; color: var(--muted); }
     .format summary { cursor: pointer; width: fit-content; }
+    .format + .format { margin-top: -6px; }
     .format summary:hover { color: var(--text); }
     .format p { margin: 8px 0; }
     .format b { color: var(--text); }
@@ -491,6 +492,15 @@
           <code>apple, big cat, dog</code>
           <code>apple cat dog</code>
           <p>Use commas if any entry has more than one word (like "big cat"); with spaces only, every word is added on its own. Words already in your list are skipped and new ones use the default color. Export saves your list in the comma format, ready to import again.</p>
+        </details>
+        <details class="format">
+          <summary>Phrases and sentences</summary>
+          <p>You can add a whole phrase, like <code>rabbit was a</code>, and it is highlighted as one block wherever it appears.</p>
+          <p><b>Spacing:</b> extra spaces or a line break between the words still match.</p>
+          <p><b>Capital letters</b> follow the "Ignore capital letters" option.</p>
+          <p><b>Whole words only</b> applies to the start and end: it won't match inside "rabbit was apple", but will in "the rabbit was a pet".</p>
+          <p><b>Punctuation</b> must match exactly: "rabbit, was a" won't match "rabbit was a".</p>
+          <p><b>Formatting:</b> the phrase must be in one unbroken piece of text. If a site puts a link or bold text in the middle (rabbit <b>was</b> a), that spot isn't highlighted.</p>
         </details>
         <ul id="list"></ul>
         <p class="empty" id="emptyWords">No words yet. Add one above.</p>
