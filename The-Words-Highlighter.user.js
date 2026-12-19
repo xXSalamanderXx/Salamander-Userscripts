@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         The-Words-Highlighter
 // @namespace    https://github.com/xXSalamanderXx/Salamander-Userscripts
-// @version      1.1.0
+// @version      1.1.1
 // @description  Highlight your own list of words on every site, with your choice of colour and transparency.
 // @author       xXSalamanderXx
 // @license      MIT
@@ -385,6 +385,18 @@
     .add.small .primary { padding: 8px 14px; }
     #excludeHere { margin-top: 8px; }
     footer { margin-top: 12px; text-align: center; color: var(--muted); font-size: 12px; }
+    .support { margin-top: 14px; padding: 14px; border-radius: 16px; background: var(--card); border: 1px solid var(--edge); }
+    .support-title { display: flex; align-items: center; gap: 8px; font-weight: 700; margin-bottom: 10px; }
+    .heart { width: 16px; height: 16px; fill: #ff4d6d; flex: none; }
+    .bmc { display: flex; align-items: center; justify-content: center; gap: 9px; padding: 10px 14px; border-radius: 999px;
+      background: #ffdd00; color: #0d0c22; font-weight: 700; text-decoration: none;
+      box-shadow: inset 0 0 0 1px rgba(0,0,0,.12); transition: filter .15s, transform .1s; }
+    .bmc:hover { filter: brightness(1.05); transform: translateY(-1px); }
+    .bmc svg { width: 18px; height: 18px; fill: #0d0c22; flex: none; }
+    .open-source { margin: 14px 0 0; padding-top: 10px; border-top: 1px solid var(--edge); color: var(--muted);
+      font-size: 11px; line-height: 1.35; text-align: center; }
+    .open-source a { color: inherit; font-weight: 600; text-decoration: underline; text-underline-offset: 2px; }
+    .open-source a:hover { color: var(--accent); }
     kbd { font: 11px ui-monospace, monospace; padding: 1px 5px; border-radius: 5px; border: 1px solid var(--edge); background: var(--card); }
   </style>
   <div class="backdrop" id="backdrop">
@@ -462,7 +474,18 @@
           <input type="checkbox" class="switch" id="caseSensitive">
         </label>
       </div>
+      <section class="support">
+        <div class="support-title">
+          <svg class="heart" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s-7.5-4.7-9.7-9A5.6 5.6 0 0 1 12 5.6 5.6 5.6 0 0 1 21.7 12c-2.2 4.3-9.7 9-9.7 9z"/></svg>
+          <span>Support Continued Development</span>
+        </div>
+        <a class="bmc" href="https://buymeacoffee.com/SinZZzz" target="_blank" rel="noopener noreferrer">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h13v2.2c1.7.3 3 1.7 3 3.4 0 2-1.6 3.6-3.6 3.6h-.5A5.5 5.5 0 0 1 10.5 20H7a3 3 0 0 1-3-3V7zm13 4.3v3.8h.4c1.1 0 2-.9 2-1.9s-.9-1.9-2-1.9h-.4zM6 9v8a1 1 0 0 0 1 1h3.5c1.7 0 3.1-1.2 3.4-2.8.1-.4.1-.8.1-1.2V9H6z"/></svg>
+          <span>Buy me a coffee</span>
+        </a>
+      </section>
       <footer>Open this panel any time with <kbd>Alt</kbd> + <kbd>Shift</kbd> + <kbd>H</kbd></footer>
+      <p class="open-source">This is an Open Source project. Inspect the code here: <a href="https://github.com/xXSalamanderXx/Salamander-Userscripts" target="_blank" rel="noopener noreferrer">GitHub</a>.</p>
     </section>
   </div>`;
 
