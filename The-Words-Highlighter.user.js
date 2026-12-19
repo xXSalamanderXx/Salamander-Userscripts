@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         The-Words-Highlighter
 // @namespace    https://github.com/xXSalamanderXx/Salamander-Userscripts
-// @version      1.4.3
+// @version      1.4.4
 // @description  Highlight your own list of words on every site, with your choice of colour and transparency.
 // @author       xXSalamanderXx
 // @license      MIT
@@ -11,7 +11,7 @@
 // @grant        GM_setValue
 // @grant        GM_registerMenuCommand
 // @grant        GM_addValueChangeListener
-// @run-at       document-idle
+// @run-at       document-start
 // @homepageURL  https://github.com/xXSalamanderXx/Salamander-Userscripts
 // @supportURL   https://github.com/xXSalamanderXx/Salamander-Userscripts/issues
 // @downloadURL  https://raw.githubusercontent.com/xXSalamanderXx/Salamander-Userscripts/main/The-Words-Highlighter.user.js
@@ -26,7 +26,7 @@
   'use strict';
 
   const KEY = 'twh-config';
-  const VERSION = '1.4.3'; // fallback if the userscript manager does not expose GM_info
+  const VERSION = '1.4.4'; // fallback if the userscript manager does not expose GM_info
   const TAG = 'twh-hl';
   const DEFAULT_COLORS = [
     ['Red', '#ef4444'], ['Pink', '#ec4899'], ['Orange', '#f97316'],
@@ -43,6 +43,10 @@
     caseSensitive: false,
   };
   const isTop = window === window.top;
+  // Sites usually print a curly apostrophe (didn’t) while keyboards type a straight one (didn't).
+  const APOS = /['\u2018\u2019\u02BC]/g;
+  const APOS_CLASS = "['\u2018\u2019\u02BC]";
+  const foldApos = s => s.replace(APOS, "'");
 
   // ---------- config ----------
   const load = () => {
@@ -132,17 +136,17 @@
   const buildMatcher = () => {
     matcher = null;
     if (!config.enabled || !config.words.length || isExcluded()) return;
-    const norm = config.caseSensitive ? s => s : s => s.toLowerCase();
+    const norm = config.caseSensitive ? s => foldApos(s) : s => foldApos(s.toLowerCase());
     const lookup = new Map();
     config.words.forEach((w, i) => { if (!lookup.has(norm(w.text))) lookup.set(norm(w.text), i); });
     const body = [...lookup.keys()]
       .sort((a, b) => b.length - a.length)
-      .map(s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+'))
+      .map(s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+').replace(APOS, APOS_CLASS))
       .join('|');
     const source = config.wholeWord ? `(?<![\\p{L}\\p{N}_])(?:${body})(?![\\p{L}\\p{N}_])` : `(?:${body})`;
     const flags = 'u' + (config.caseSensitive ? '' : 'i');
     const each = [...lookup].map(([key, index]) =>
-      [new RegExp(`^${key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+')}$`, flags), index]);
+      [new RegExp(`^${key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+').replace(APOS, APOS_CLASS)}$`, flags), index]);
     matcher = { re: new RegExp(source, 'g' + flags), test: new RegExp(source, flags), lookup, norm, each };
   };
 
@@ -622,7 +626,7 @@
       commit();
       showToast(entry.label, 'undo');
     };
-    const sameText = (a, b) => (config.caseSensitive ? a === b : a.toLowerCase() === b.toLowerCase());
+    const sameText = (a, b) => (config.caseSensitive ? foldApos(a) === foldApos(b) : foldApos(a.toLowerCase()) === foldApos(b.toLowerCase()));
     const findWord = text => config.words.find(w => sameText(w.text, text));
     const resetWord = i => {
       const w = config.words[i];
@@ -667,7 +671,7 @@
             () => { if (!config.customColors.includes(c)) config.customColors.splice(at, 0, c); });
         };
         del.addEventListener('click', e => { e.stopPropagation(); removeColor(); });
-        b.addEventListener('keydown', e => { if (e.key === 'Delete' || e.key === 'Backspace') removeColor(); });
+        b.twhRemove = removeColor; // Delete/Backspace, handled in onKey
         b.title = `${label} (Delete key removes it)`;
         b.append(del);
       }
@@ -917,51 +921,64 @@
     const close = () => { host.remove(); ui = null; };
     $('close').addEventListener('click', close);
     $('backdrop').addEventListener('mousedown', e => { if (e.target === $('backdrop')) close(); });
-    // Keep the page's own shortcuts from firing while typing in the panel.
-    for (const type of ['keydown', 'keyup', 'keypress']) {
-      root.addEventListener(type, e => {
-        e.stopPropagation();
-        if (type !== 'keydown') return;
-        if (e.key === 'Escape') {
-          if (editing !== null) { editing = null; render(); } else close();
-          return;
-        }
-        const typing = e.composedPath()[0]?.matches?.('input:not([type=range]):not([type=checkbox]):not([type=color])');
-        if (typing || !(e.ctrlKey || e.metaKey) || e.altKey) return;
-        const key = e.key.toLowerCase();
-        if (key === 'z' && !e.shiftKey) { e.preventDefault(); undo(); }
-        else if ((key === 'z' && e.shiftKey) || (key === 'y' && !isMac)) { e.preventDefault(); redo(); }
-      });
-    }
+    // Panel keyboard handling. Called from the window-level listener below, because
+    // listeners inside the panel only run after the page's own shortcuts have had a go.
+    const onKey = e => {
+      const target = e.composedPath()[0];
+      if (e.key === 'Escape') {
+        if (editing !== null) { editing = null; render(); } else close();
+        return;
+      }
+      if ((e.key === 'Delete' || e.key === 'Backspace') && target?.twhRemove) { target.twhRemove(); return; }
+      const typing = target?.matches?.('input:not([type=range]):not([type=checkbox]):not([type=color])');
+      if (typing || !(e.ctrlKey || e.metaKey) || e.altKey) return;
+      const key = e.key.toLowerCase();
+      if (key === 'z' && !e.shiftKey) { e.preventDefault(); undo(); }
+      else if ((key === 'z' && e.shiftKey) || (key === 'y' && !isMac)) { e.preventDefault(); redo(); }
+    };
 
     document.documentElement.append(host);
     render();
     $('word').focus();
-    return { render, close };
+    return { render, close, onKey, host };
   };
 
   const toggleUI = () => { if (ui) ui.close(); else ui = buildUI(); };
 
   if (isTop) {
     GM_registerMenuCommand('Words Highlighter settings', toggleUI);
-    addEventListener('keydown', e => {
-      if (e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyH') {
+    // Registered at document-start so it runs before the site's own key listeners.
+    // Keys typed in the panel are kept from the page entirely: sites that use
+    // keys like ' or / as shortcuts would otherwise swallow them, since they
+    // cannot see that the focus is in a text box inside the panel.
+    const onPageKey = e => {
+      if (e.type === 'keydown' && e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyH') {
         e.preventDefault();
+        e.stopImmediatePropagation();
         toggleUI();
+        return;
       }
-    }, true);
+      if (!ui || !e.composedPath().includes(ui.host)) return;
+      e.stopImmediatePropagation(); // typing still works: the default action is not cancelled
+      if (e.type === 'keydown') ui.onKey(e);
+    };
+    for (const type of ['keydown', 'keypress', 'keyup']) addEventListener(type, onPageKey, true);
   }
 
   // Changes made in another tab or frame apply here too.
+  let started = false;
   if (typeof GM_addValueChangeListener === 'function') {
     GM_addValueChangeListener(KEY, (name, oldValue, newValue) => {
       // Frames in the same tab are separate instances, so compare instead of trusting "remote".
       if (JSON.stringify(newValue) === JSON.stringify(config)) return;
       config = load();
-      apply();
+      if (started) apply();
       ui?.render();
     });
   }
 
-  apply();
+  // The script loads at document-start (for the key listener); highlighting starts once the page is parsed.
+  const start = () => { started = true; apply(); };
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start, { once: true });
+  else start();
 })();
