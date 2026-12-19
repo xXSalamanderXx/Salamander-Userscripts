@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         DISCORD-Orbs-Video-Skip
 // @namespace    https://github.com/xXSalamanderXx/Salamander-Userscripts
-// @version      4.1.0
+// @version      4.2.0
 // @description  Earn Orbs Faster With This Orbs Video Skipper/Speed Up Tool
 // @author       xXSalamanderXx
 // @match        https://discord.com/*
@@ -31,39 +31,116 @@
   const root = host.attachShadow({mode: 'closed'});
   root.innerHTML = `
     <style>
-      :host { all: initial; position: fixed; right: 16px; bottom: 80px;
-        z-index: 2147483647; color: #f5efff; font: 14px/1.5 system-ui,sans-serif; }
+      :host { all: initial; position: fixed; right: 16px; bottom: 80px; z-index: 2147483647;
+        color: #f2eefa; font: 14px/1.5 "gg sans", system-ui, sans-serif; }
       :host([hidden]) { display: none !important; }
       * { box-sizing: border-box; }
-      button, a { font: inherit; color: inherit; background: #573584; border: 1px solid #a876d9;
-        border-radius: 10px; padding: 8px 12px; cursor: pointer; display: inline-block; text-decoration: none; }
-      button:focus-visible, a:focus-visible { outline: 2px solid #d9b2ff; outline-offset: 2px; }
-      #orb { width: 46px; height: 46px; border-radius: 50%; padding: 0;
-        background: radial-gradient(circle at 33% 25%, #d9b2ff, #713aae 70%); }
-      #panel { position: absolute; bottom: 56px; right: 0;
-        width: min(370px, calc(100vw - 32px)); max-height: calc(100dvh - 160px);
-        overflow: auto; overscroll-behavior: contain; padding: 16px;
-        border: 1px solid #74549b; border-radius: 14px; background: #211b2b; }
       [hidden] { display: none !important; }
-      p { margin: 16px 0; } #status { margin: 12px 0 0; min-height: 1.5em; }
-      .row { display: flex; flex-wrap: wrap; gap: 8px; }
+      button, a { font: inherit; color: inherit; cursor: pointer; }
+      button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px solid #d9b2ff; outline-offset: 2px; }
+
+      #orb { width: 48px; height: 48px; border-radius: 50%; padding: 0; border: 1px solid #d7b4ffaa;
+        background: radial-gradient(circle at 33% 25%, #f1dcff, #b77cff 22%, #7440c4 55%, #2f2266 92%);
+        box-shadow: 0 0 20px #a459ff66, 0 6px 16px #0007; transition: transform .15s, box-shadow .15s; }
+      #orb:hover { transform: scale(1.06); box-shadow: 0 0 28px #b57bff99, 0 6px 16px #0007; }
+      #orb[aria-expanded="true"] { transform: scale(.94); }
+
+      #panel { position: absolute; bottom: 60px; right: 0; width: min(360px, calc(100vw - 32px));
+        max-height: calc(100dvh - 160px); overflow: auto; overscroll-behavior: contain;
+        border: 1px solid #ffffff1a; border-radius: 16px; padding: 16px;
+        background: linear-gradient(160deg, #2b2340, #1a1823 60%); box-shadow: 0 18px 48px #000a;
+        animation: pop .14s ease-out; }
+      @keyframes pop { from { opacity: 0; transform: translateY(6px) scale(.98); } }
+
+      header { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }
+      .dot { width: 28px; height: 28px; border-radius: 50%; flex: none;
+        background: radial-gradient(circle at 33% 25%, #f1dcff, #9a5cf0 45%, #3a2a7a); }
+      h2 { margin: 0; font-size: 15px; font-weight: 700; color: #fff; }
+      header small { display: block; color: #b5aecb; font-size: 12px; }
+      #close { margin-left: auto; width: 30px; height: 30px; border: 0; border-radius: 8px;
+        background: #ffffff0d; font-size: 18px; line-height: 1; }
+      #close:hover { background: #ffffff1f; }
+
+      .card { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 12px;
+        background: #ffffff0a; border: 1px solid #ffffff12; }
+      .light { width: 10px; height: 10px; border-radius: 50%; flex: none; background: #80848e; }
+      .card[data-state="ok"] .light { background: #23a55a; box-shadow: 0 0 8px #23a55a; }
+      .card[data-state="warn"] .light { background: #f0b232; }
+      #video strong { display: block; font-size: 13px; color: #fff; }
+      #video span { font-size: 12px; color: #b5aecb; font-variant-numeric: tabular-nums; }
+
+      .label { margin: 14px 0 6px; font-size: 11px; font-weight: 700; letter-spacing: .04em;
+        text-transform: uppercase; color: #b5aecb; }
+      .speeds { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+      .speeds button { padding: 10px 8px; border-radius: 12px; border: 1px solid #ffffff1a;
+        background: #ffffff0a; text-align: center; transition: background .12s, border-color .12s; }
+      .speeds button:hover { background: #ffffff16; }
+      .speeds button b { display: block; font-size: 16px; color: #fff; }
+      .speeds button small { font-size: 12px; color: #b5aecb; }
+      .speeds button[aria-pressed="true"] { background: linear-gradient(135deg, #7a45d1, #5135b0);
+        border-color: #b98cff; }
+      .speeds button[aria-pressed="true"] small { color: #e6dbff; }
+
+      #status { margin: 10px 0 0; min-height: 1.5em; font-size: 13px; color: #e3dcf3; }
+
+      ol { margin: 6px 0 0; padding-left: 20px; color: #d7d0e6; font-size: 13px; }
+      ol li { margin: 3px 0; }
+      details { margin-top: 12px; border-top: 1px solid #ffffff14; padding-top: 10px; font-size: 13px; color: #c9c2d9; }
+      summary { cursor: pointer; color: #e6dbff; font-weight: 600; }
+      details ul { margin: 8px 0 0; padding-left: 18px; }
+      details li { margin: 4px 0; }
+
+      #home { display: block; margin-top: 14px; padding: 10px; border-radius: 12px; text-align: center;
+        text-decoration: none; background: #ffffff0d; border: 1px solid #ffffff1a; }
+      #home:hover { background: #ffffff1a; }
     </style>
-    <button type="button" id="orb" aria-label="Toggle Discord Orbs helper"
+    <button type="button" id="orb" aria-label="Open Orbs helper"
       aria-expanded="false" aria-controls="panel"></button>
-    <section id="panel" aria-label="Discord Orbs helper" hidden>
-      <strong>Discord Orbs helper</strong>
-      <p>Open an Orbs video and press Play before applying a speed.</p>
-      <div class="row">
-        <a id="home" href="/quest-home">Go to Orbs Home</a>
-        <button type="button" data-rate="1.5">Apply 1.5×</button>
-        <button type="button" data-rate="1">Set normal speed</button>
+    <section id="panel" aria-label="Orbs helper" hidden>
+      <header>
+        <span class="dot" aria-hidden="true"></span>
+        <div><h2>Orbs Helper</h2><small>Speed up Orbs quest videos</small></div>
+        <button type="button" id="close" aria-label="Close">×</button>
+      </header>
+
+      <div class="card" id="video" data-state="idle">
+        <span class="light" aria-hidden="true"></span>
+        <div><strong id="vtitle">No video playing</strong><span id="vinfo">Open a video quest and press Play.</span></div>
+      </div>
+
+      <div class="label">Playback speed</div>
+      <div class="speeds">
+        <button type="button" data-rate="1" aria-pressed="false"><b>1×</b><small>Normal</small></button>
+        <button type="button" data-rate="1.5" aria-pressed="false"><b>1.5×</b><small>Faster</small></button>
       </div>
       <p id="status" role="status"></p>
+
+      <div class="label">How to use</div>
+      <ol>
+        <li>Open <b>Orbs Home</b> and choose a video quest.</li>
+        <li>Press <b>Play</b> on the video.</li>
+        <li>Pick a speed here. The light turns green when the video is found.</li>
+        <li>When the quest is done, claim your Orbs in Discord as usual.</li>
+      </ol>
+
+      <details>
+        <summary>Good to know</summary>
+        <ul>
+          <li>Discord may reset the speed. If it does, you'll see a message here.</li>
+          <li>If quest progress stops moving, switch back to <b>1×</b>. Discord may not count progress faster than real time.</li>
+          <li>Quests that say <b>"Continue on your phone"</b> only work in the Discord mobile app.</li>
+          <li>This helper only changes video speed in your browser. It never claims rewards or talks to Discord's servers.</li>
+        </ul>
+      </details>
+
+      <a id="home" href="/quest-home">Go to Orbs Home →</a>
     </section>`;
 
-  const orb = root.getElementById('orb');
-  const panel = root.getElementById('panel');
-  const status = root.getElementById('status');
+  const $ = id => root.getElementById(id);
+  const orb = $('orb');
+  const panel = $('panel');
+  const status = $('status');
+  const speedButtons = [...root.querySelectorAll('button[data-rate]')];
   let watched = null; // {video, rate, onChange}
 
   const say = text => { status.textContent = text; };
@@ -87,6 +164,31 @@
     return list;
   }
 
+  const clock = t => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
+
+  // Refresh the video card and the highlighted speed. Only runs while the panel is open.
+  function refresh() {
+    const list = findVideo();
+    const card = $('video');
+    let rate = null;
+    if (list.length === 1) {
+      const v = list[0];
+      rate = v.playbackRate;
+      card.dataset.state = 'ok';
+      $('vtitle').textContent = 'Video found';
+      $('vinfo').textContent = `${clock(v.currentTime)} / ${clock(v.duration)} · playing at ${rate}×`;
+    } else if (list.length > 1) {
+      card.dataset.state = 'warn';
+      $('vtitle').textContent = `${list.length} videos playing`;
+      $('vinfo').textContent = 'Pause the others so only the quest video plays.';
+    } else {
+      card.dataset.state = 'idle';
+      $('vtitle').textContent = 'No video playing';
+      $('vinfo').textContent = 'Open a video quest and press Play.';
+    }
+    for (const b of speedButtons) b.setAttribute('aria-pressed', String(Number(b.dataset.rate) === rate));
+  }
+
   function unwatch() {
     if (!watched) return;
     for (const type of ['ratechange', 'emptied', 'ended']) watched.video.removeEventListener(type, watched.onChange);
@@ -99,24 +201,26 @@
     const onChange = event => {
       if (!watched || watched.video !== video) return;
       if (event.type !== 'ratechange') {
-        say('The video ended or was replaced. Speed tracking stopped.');
+        say('The video ended or was replaced. Pick a speed again for the next one.');
         unwatch();
       } else if (video.playbackRate !== rate) {
-        say(`Discord changed the speed to ${video.playbackRate}×. No automatic retries.`);
+        say(`Discord changed the speed to ${video.playbackRate}×. Pick a speed again if you like.`);
         unwatch();
       }
+      refresh();
     };
     for (const type of ['ratechange', 'emptied', 'ended']) video.addEventListener(type, onChange);
     watched = {video, rate, onChange};
   }
 
-  for (const button of root.querySelectorAll('button[data-rate]')) {
+  for (const button of speedButtons) {
     button.addEventListener('click', () => {
       const candidates = findVideo();
       if (candidates.length !== 1) {
         say(candidates.length
-          ? `Found ${candidates.length} playing videos. Keep only the Orbs video playing.`
-          : 'No playing Orbs video found. Open the video and press Play first.');
+          ? 'More than one video is playing. Pause the others first.'
+          : 'No playing video found. Open a video quest and press Play first.');
+        refresh();
         return;
       }
       const video = candidates[0];
@@ -125,21 +229,22 @@
       try {
         video.playbackRate = rate;
       } catch {
-        say('The player rejected the speed change.');
+        say('The player refused the speed change.');
         return;
       }
-      if (video.playbackRate !== rate) {
-        say(`Player stayed at ${video.playbackRate}×.`);
-        return;
+      if (video.playbackRate !== rate) say(`The player stayed at ${video.playbackRate}×.`);
+      else if (rate === 1) say('Back to normal speed.');
+      else {
+        say(`Playing at ${rate}×. Keep this tab open until the quest finishes.`);
+        watch(video, rate);
       }
-      say(`Player reports ${rate}×.`);
-      if (rate !== 1) watch(video, rate);
+      refresh();
     });
   }
 
   // Navigate inside Discord's SPA instead of a full page reload. pushState is
   // called (never patched), then popstate lets Discord's router pick it up.
-  root.getElementById('home').addEventListener('click', event => {
+  $('home').addEventListener('click', event => {
     if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
     event.preventDefault();
     if (!QUEST_PATH.test(location.pathname)) {
@@ -148,26 +253,30 @@
     }
   });
 
-  orb.addEventListener('click', () => {
-    panel.hidden = !panel.hidden;
-    orb.setAttribute('aria-expanded', String(!panel.hidden));
+  function setOpen(open) {
+    panel.hidden = !open;
+    orb.setAttribute('aria-expanded', String(open));
+    orb.setAttribute('aria-label', open ? 'Close Orbs helper' : 'Open Orbs helper');
+    if (open) refresh();
+  }
+  orb.addEventListener('click', () => setOpen(panel.hidden));
+  $('close').addEventListener('click', () => { setOpen(false); orb.focus(); });
+  panel.addEventListener('keydown', event => {
+    if (event.key === 'Escape') { event.stopPropagation(); setOpen(false); orb.focus(); }
   });
 
-  // Cheap 1s tick: keeps the host attached (Discord can rebuild <body>) and only
-  // shows it where it is useful. Reads location and a single selector; no writes
-  // unless something changed.
+  // Cheap 1s tick: keeps the host attached (Discord can rebuild <body>), only
+  // shows it where it is useful, and refreshes the video card while open.
   function tick() {
     if (!document.body) return;
     if (!host.isConnected) document.body.append(host);
     const want = QUEST_PATH.test(location.pathname) || !!document.querySelector(PLAYER);
     if (host.hidden === want) {
       host.hidden = !want;
-      if (!want) {
-        panel.hidden = true;
-        orb.setAttribute('aria-expanded', 'false');
-      }
+      if (!want) setOpen(false);
     }
     if (watched && !watched.video.isConnected) unwatch();
+    if (!panel.hidden) refresh();
   }
   tick();
   setInterval(tick, 1000);
