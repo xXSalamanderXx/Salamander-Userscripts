@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         The-Words-Highlighter
 // @namespace    https://github.com/xXSalamanderXx/Salamander-Userscripts
-// @version      1.1.1
+// @version      1.2.0
 // @description  Highlight your own list of words on every site, with your choice of colour and transparency.
 // @author       xXSalamanderXx
 // @license      MIT
@@ -373,8 +373,17 @@
     .options label { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 4px 0; cursor: pointer; }
     .options small { display: block; color: var(--muted); font-size: 12px; }
     .mode-actions { display: flex; gap: 6px; }
-    .own { font-size: 10px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--muted);
-      padding: 1px 5px; margin-left: 2px; border-radius: 6px; border: 1px solid var(--edge); }
+    .reset { display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 8px; margin-left: 2px;
+      border-radius: 999px; border: 1px solid var(--edge); background: var(--bg); color: var(--muted);
+      font-size: 11px; font-weight: 600; white-space: nowrap; }
+    .reset:hover { color: var(--text); border-color: var(--accent); }
+    .reset svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
+    .toast { position: sticky; bottom: 0; z-index: 1; display: flex; align-items: center; gap: 12px; margin-top: 12px;
+      padding: 10px 10px 10px 14px; border-radius: 14px; background: var(--text); color: var(--bg);
+      box-shadow: 0 10px 30px rgba(0,0,0,.35); font-size: 13px; animation: rise .16s ease-out; }
+    .toast span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .toast button { border: 0; border-radius: 9px; padding: 6px 12px; background: var(--accent); color: #fff; font-weight: 700; }
+    .toast button:hover { filter: brightness(1.1); }
     .hint { margin: 0 0 10px; color: var(--muted); font-size: 12px; }
     .banner { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px;
       padding: 10px 12px; border-radius: 12px; font-size: 13px;
@@ -450,7 +459,7 @@
         <div class="card-head"><span class="label" style="margin:0">Your words <span id="count"></span></span></div>
         <ul id="list"></ul>
         <p class="empty" id="emptyWords">No words yet. Add one above.</p>
-        <p class="hint" id="wordsHint" style="margin:10px 0 0">Click a word to give it its own color instead of the default.</p>
+        <p class="hint" id="wordsHint" style="margin:10px 0 0">Click a word to give it its own color. "Default" puts it back on the default color.</p>
       </div>
 
       <div class="card">
@@ -486,6 +495,7 @@
       </section>
       <footer>Open this panel any time with <kbd>Alt</kbd> + <kbd>Shift</kbd> + <kbd>H</kbd></footer>
       <p class="open-source">This is an Open Source project. Inspect the code here: <a href="https://github.com/xXSalamanderXx/Salamander-Userscripts" target="_blank" rel="noopener noreferrer">GitHub</a>.</p>
+      <div class="toast" id="toast" role="status" hidden><span id="toastText"></span><button type="button" id="undo">Undo</button></div>
     </section>
   </div>`;
 
@@ -504,6 +514,38 @@
     root.innerHTML = trustedHTML(PANEL_HTML);
     const $ = id => root.getElementById(id);
     let editing = null; // index of the word being edited, or null for the default colour
+
+    // One-step undo for removals and colour resets, shown as a toast for a few seconds.
+    let undoAction = null;
+    let toastTimer = 0;
+    const hideToast = () => { clearTimeout(toastTimer); undoAction = null; $('toast').hidden = true; };
+    const offerUndo = (text, restore) => {
+      undoAction = restore;
+      $('toastText').textContent = text;
+      $('toast').hidden = false;
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(hideToast, 7000);
+    };
+    const undo = () => {
+      const restore = undoAction;
+      hideToast();
+      if (!restore) return;
+      restore();
+      save();
+      render();
+    };
+    const resetWord = i => {
+      const w = config.words[i];
+      if (!w?.color) return;
+      const before = { color: w.color, opacity: w.opacity };
+      w.color = w.opacity = null;
+      save();
+      render();
+      offerUndo(`"${w.text}" now uses the default color`, () => {
+        const again = config.words.find(x => x.text === w.text);
+        if (again) Object.assign(again, before);
+      });
+    };
 
     // Style shown in the controls: the default, or the edited word's own/inherited style.
     const current = () => (editing === null ? config : effective(config.words[editing]));
@@ -530,9 +572,14 @@
         del.setAttribute('role', 'button');
         del.setAttribute('aria-label', `Remove ${label}`);
         const removeColor = () => {
-          config.customColors = config.customColors.filter(c => c.toLowerCase() !== color.toLowerCase());
+          const at = config.customColors.findIndex(c => c.toLowerCase() === color.toLowerCase());
+          if (at === -1) return;
+          config.customColors.splice(at, 1);
           save();
           render();
+          offerUndo(`Removed custom color ${color.toUpperCase()}`, () => {
+            if (!config.customColors.includes(color)) config.customColors.splice(at, 0, color);
+          });
         };
         del.addEventListener('click', e => { e.stopPropagation(); removeColor(); });
         b.addEventListener('keydown', e => { if (e.key === 'Delete' || e.key === 'Backspace') removeColor(); });
@@ -571,9 +618,13 @@
         remove.textContent = '×';
         remove.setAttribute('aria-label', `Stop excluding ${site}`);
         remove.addEventListener('click', () => {
+          const at = config.excludedSites.indexOf(site);
           config.excludedSites = config.excludedSites.filter(x => x !== site);
           save();
           render();
+          offerUndo(`${site} is no longer excluded`, () => {
+            if (!config.excludedSites.includes(site)) config.excludedSites.splice(at, 0, site);
+          });
         });
         li.append(name, remove);
         return li;
@@ -589,7 +640,7 @@
         b.textContent = `"${editedWord.text}"`;
         $('mode').append('Color for ', b);
         $('modeHint').textContent = editedWord.color
-          ? 'This word has its own color. "Use default" puts it back.'
+          ? 'This word has its own color. "Use default" puts it back on the default color.'
           : 'This word uses the default color. Pick a color to give it its own.';
       }
       $('done').hidden = editing === null;
@@ -627,27 +678,39 @@
         chip.textContent = w.text;
         paint(chip, effective(w));
         word.append(chip);
-        if (w.color) {
-          const own = document.createElement('span');
-          own.className = 'own';
-          own.textContent = 'own';
-          own.title = 'Has its own color';
-          word.append(own);
-        }
         word.addEventListener('click', () => { editing = editing === i ? null : i; render(); });
+        li.append(word);
+        if (w.color) {
+          // One click back to the default colour, without opening the editor.
+          const reset = document.createElement('button');
+          reset.type = 'button';
+          reset.className = 'reset';
+          reset.title = `Stop using its own color: "${w.text}" will use the default color`;
+          reset.setAttribute('aria-label', `Use the default color for ${w.text}`);
+          reset.innerHTML = trustedHTML('<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/></svg>');
+          reset.append('Default');
+          reset.addEventListener('click', () => resetWord(i));
+          li.append(reset);
+        }
         const remove = document.createElement('button');
         remove.type = 'button';
         remove.className = 'remove';
         remove.textContent = '×';
         remove.setAttribute('aria-label', `Remove ${w.text}`);
         remove.addEventListener('click', () => {
-          config.words.splice(i, 1);
+          const [gone] = config.words.splice(i, 1);
           if (editing === i) editing = null;
           else if (editing > i) editing--;
           save();
           render();
+          offerUndo(`Removed "${gone.text}"`, () => {
+            const norm = config.caseSensitive ? t => t : t => t.toLocaleLowerCase();
+            if (!config.words.some(x => norm(x.text) === norm(gone.text))) {
+              config.words.splice(Math.min(i, config.words.length), 0, gone);
+            }
+          });
         });
-        li.append(word, remove);
+        li.append(remove);
         return li;
       }));
     };
@@ -674,11 +737,8 @@
       render();
     });
     $('done').addEventListener('click', () => { editing = null; render(); });
-    $('useDefault').addEventListener('click', () => {
-      const w = config.words[editing];
-      if (w) { w.color = w.opacity = null; save(); }
-      render();
-    });
+    $('useDefault').addEventListener('click', () => resetWord(editing));
+    $('undo').addEventListener('click', undo);
     const addSite = value => {
       const site = normalizeSite(value);
       if (!site || !/^[a-z0-9.-]+$/.test(site) || !site.includes('.') && site !== 'localhost') return false;
@@ -730,7 +790,13 @@
     for (const type of ['keydown', 'keyup', 'keypress']) {
       root.addEventListener(type, e => {
         e.stopPropagation();
-        if (type === 'keydown' && e.key === 'Escape') close();
+        if (type !== 'keydown') return;
+        if (e.key === 'Escape') close();
+        const typing = e.composedPath()[0]?.matches?.('input:not([type=range]):not([type=checkbox]):not([type=color])');
+        if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z' && !typing && undoAction) {
+          e.preventDefault();
+          undo();
+        }
       });
     }
 
