@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         The-Words-Highlighter
 // @namespace    https://github.com/xXSalamanderXx/Salamander-Userscripts
-// @version      1.4.4
+// @version      1.4.5
 // @description  Highlight your own list of words on every site, with your choice of colour and transparency.
 // @author       xXSalamanderXx
 // @license      MIT
@@ -26,7 +26,7 @@
   'use strict';
 
   const KEY = 'twh-config';
-  const VERSION = '1.4.4'; // fallback if the userscript manager does not expose GM_info
+  const VERSION = '1.4.5'; // fallback if the userscript manager does not expose GM_info
   const TAG = 'twh-hl';
   const DEFAULT_COLORS = [
     ['Red', '#ef4444'], ['Pink', '#ec4899'], ['Orange', '#f97316'],
@@ -806,13 +806,18 @@
       const text = $('word').value.trim().replace(/\s+/g, ' ');
       if (!text) return;
       const existing = config.words.findIndex(w => sameText(w.text, text));
-      if (existing === -1) {
-        config.words.push({ text, color: null, opacity: null }); // follows the default
-        editing = null;
-        save();
-      } else {
-        editing = existing; // already there: jump to it
+      if (existing !== -1) {
+        // Already listed: say so, and leave the text in the box so it can be corrected.
+        const listed = config.words[existing].text;
+        showToast(sameText(listed, text) && listed !== text
+          ? `"${text}" is already in your list as "${listed}"`
+          : `"${text}" is already in your list`, 'none');
+        $('word').select();
+        return;
       }
+      config.words.push({ text, color: null, opacity: null }); // follows the default
+      editing = null;
+      save();
       $('word').value = '';
       render();
     });
