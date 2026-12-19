@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         The-Words-Highlighter
 // @namespace    https://github.com/xXSalamanderXx/Salamander-Userscripts
-// @version      1.4.2
+// @version      1.4.3
 // @description  Highlight your own list of words on every site, with your choice of colour and transparency.
 // @author       xXSalamanderXx
 // @license      MIT
@@ -26,7 +26,7 @@
   'use strict';
 
   const KEY = 'twh-config';
-  const VERSION = '1.4.2'; // fallback if the userscript manager does not expose GM_info
+  const VERSION = '1.4.3'; // fallback if the userscript manager does not expose GM_info
   const TAG = 'twh-hl';
   const DEFAULT_COLORS = [
     ['Red', '#ef4444'], ['Pink', '#ec4899'], ['Orange', '#f97316'],
@@ -386,6 +386,7 @@
     .format { margin: -2px 0 12px; font-size: 12px; color: var(--muted); }
     .format summary { cursor: pointer; width: fit-content; }
     .format + .format { margin-top: -6px; }
+    .format p code { display: inline; margin: 0; padding: 1px 6px; }
     .format summary:hover { color: var(--text); }
     .format p { margin: 8px 0; }
     .format b { color: var(--text); }
