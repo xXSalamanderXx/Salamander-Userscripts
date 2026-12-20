@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         REDDIT-Live-Votes
 // @namespace    https://github.com/xXSalamanderXx/Salamander-Userscripts
-// @version      1.3.0
+// @version      1.4.0
 // @description  Keeps every vote count on Reddit up to date (feeds, post pages, comments, profiles) instead of frozen until you reload, with exact counts on hover and an option to show whole numbers.
 // @author       xXSalamanderXx
 // @license      MIT
@@ -31,7 +31,7 @@
   'use strict';
 
   const KEY = 'lv-settings';
-  const VERSION = '1.3.0'; // fallback if the userscript manager does not expose GM_info
+  const VERSION = '1.4.0'; // fallback if the userscript manager does not expose GM_info
   const DEFAULTS = {
     enabled: true,
     refreshSeconds: 15,
@@ -53,7 +53,7 @@
   const MAX_BACKOFF = 2 * 60 * 1000;
   const AFTER_VOTE_DELAY = 2000;    // re-check a count this long after you vote on it
   const LOOKAHEAD_PX = 400;         // also refresh counts about to scroll into view
-  const FLASH_MS = 1500;
+  const FLASH_MS = 1800;
   const ITEM_SELECTOR = 'shreddit-post, shreddit-comment, shreddit-profile-comment';
   const SCORE_TEXT = /^\s*(-?[\d.,\s\u00a0\u202f']*\d[KkMm]?|Vote)\s*$/;
 
@@ -263,22 +263,116 @@
     }
   }
 
-  function flash(item, up) {
-    const box = getBox(item);
-    if (!box) return;
-    let targets = [...box.querySelectorAll('faceplate-number, .lv-exact')]
-      .filter(el => el.style.display !== 'none');
-    if (!targets.length) {
-      const node = findScoreText(box);
-      if (node) targets = [node.parentNode];
-    }
-    for (const el of targets) {
-      el.style.transition = 'color .25s ease';
-      el.style.color = up ? '#2fbf71' : '#ff4d4f';
-      clearTimeout(el.lvFlash);
-      el.lvFlash = setTimeout(() => el.style.removeProperty('color'), FLASH_MS);
-    }
+  // The pill that holds the arrows and the count. A shadow root can't be
+  // styled, so in that case use the element just around the upvote button.
+  function pillOf(box) {
+    if (box.nodeType !== 11) return box;
+    const up = box.querySelector('button[upvote]');
+    return up && up.parentElement;
   }
+
+  const COLORS = {
+    up: { base: 'rgba(47, 191, 113, .35)', fill: 'linear-gradient(to top, #1e9e58, #3ddc8c)', glow: '#2fbf71' },
+    down: { base: 'rgba(255, 77, 79, .35)', fill: 'linear-gradient(to bottom, #d63031, #ff6b6b)', glow: '#ff4d4f' },
+  };
+
+  // A "+3" or "−2" badge that covers the whole vote pill for a moment, so
+  // Reddit's arrows and number never show through mid-change. Its colour
+  // fills the pill upward for a gain and downward for a loss, with a glow.
+  function flash(item, delta) {
+    const box = getBox(item);
+    const pill = box && pillOf(box);
+    if (!pill) return;
+
+    const old = pill.querySelector(':scope > .lv-flash');
+    if (old) old.lvDone();
+
+    const gain = delta > 0;
+    const c = COLORS[gain ? 'up' : 'down'];
+    const size = Math.abs(delta);
+    const label = (gain ? '+' : '\u2212') + (settings.exactNumbers ? exact(size) : formatScore(size));
+    const css = getComputedStyle(pill);
+    const radius = parseFloat(css.borderTopLeftRadius) ? css.borderRadius : '999px';
+    const calm = !!(window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches);
+
+    const madeRelative = css.position === 'static';
+    if (madeRelative) pill.style.position = 'relative';
+
+    const overlay = document.createElement('span');
+    overlay.className = 'lv-flash';
+    overlay.setAttribute('aria-hidden', 'true');
+    Object.assign(overlay.style, {
+      position: 'absolute', inset: '0', zIndex: '2', pointerEvents: 'none', overflow: 'hidden',
+      display: 'flex', alignItems: 'center', justifyContent: 'center',
+      borderRadius: radius, background: c.base, color: '#fff',
+      font: 'inherit', fontWeight: '800', fontSize: css.fontSize, lineHeight: '1',
+      letterSpacing: '.02em', fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap',
+      textShadow: '0 1px 2px rgba(0, 0, 0, .35)',
+    });
+
+    const fill = document.createElement('span');
+    Object.assign(fill.style, {
+      position: 'absolute', inset: '0', background: c.fill,
+      transformOrigin: gain ? 'bottom' : 'top',
+    });
+    const shine = document.createElement('span');
+    Object.assign(shine.style, {
+      position: 'absolute', inset: '0',
+      background: 'linear-gradient(110deg, transparent 30%, rgba(255, 255, 255, .45) 50%, transparent 70%)',
+      transform: 'translateX(-120%)',
+    });
+    const text = document.createElement('span');
+    text.textContent = label;
+    text.style.position = 'relative';
+    overlay.append(fill, shine, text);
+    pill.append(overlay);
+
+    const animations = [];
+    const run = (el, frames, options) => {
+      if (typeof el.animate === 'function') animations.push(el.animate(frames, { duration: FLASH_MS, ...options }));
+    };
+    const glow = (blur, spread, alpha) => `0 0 ${blur}px ${spread}px ${c.glow}${alpha}`;
+    // Reddit's arrows and number vanish at once and only come back as the
+    // badge fades out, so the two never show on top of each other.
+    for (const child of pill.children) {
+      if (child !== overlay) {
+        run(child, [{ opacity: 0 }, { opacity: 0, offset: .8 }, { opacity: 1 }], { easing: 'ease-in' });
+      }
+    }
+    // Fade in, hold, fade out.
+    run(overlay, [
+      { opacity: 0, boxShadow: glow(0, 0, '00') },
+      { opacity: 1, boxShadow: glow(14, 3, 'cc'), offset: .12 },
+      { opacity: 1, boxShadow: glow(8, 1, '99'), offset: .6 },
+      { opacity: 1, boxShadow: glow(10, 2, 'aa'), offset: .8 },
+      { opacity: 0, boxShadow: glow(0, 0, '00') },
+    ], { easing: 'ease-out', fill: 'forwards' });
+    if (!calm) {
+      run(fill, [{ transform: 'scaleY(0)' }, { transform: 'scaleY(1)', offset: .3 }, { transform: 'scaleY(1)' }],
+        { easing: 'cubic-bezier(.2, .8, .2, 1)', fill: 'forwards' });
+      run(shine, [{ transform: 'translateX(-120%)', offset: 0 }, { transform: 'translateX(-120%)', offset: .25 },
+        { transform: 'translateX(120%)', offset: .65 }, { transform: 'translateX(120%)' }], { fill: 'forwards' });
+      run(text, [
+        { transform: `translateY(${gain ? 6 : -6}px) scale(.7)`, opacity: 0 },
+        { transform: 'translateY(0) scale(1.15)', opacity: 1, offset: .2 },
+        { transform: 'translateY(0) scale(1)', offset: .35 },
+        { transform: 'translateY(0) scale(1)', offset: .8 },
+        { transform: `translateY(${gain ? -4 : 4}px) scale(1)`, opacity: 0 },
+      ], { easing: 'ease-out', fill: 'forwards' });
+    }
+
+    let done = false;
+    overlay.lvDone = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      animations.forEach(a => a.cancel());
+      overlay.remove();
+      if (madeRelative && !pill.querySelector(':scope > .lv-flash')) pill.style.removeProperty('position');
+    };
+    const timer = setTimeout(overlay.lvDone, FLASH_MS + 50);
+  }
+
 
   // Whether a shown count ("12.3K", "12,345", "987") stands for n.
   function textShows(text, n) {
@@ -315,7 +409,7 @@
     knownScore.set(item, score);
     decorate(item);
     const delta = old === null ? 0 : score - old;
-    if (delta && settings.flashChanges) flash(item, delta > 0);
+    if (delta && settings.flashChanges) flash(item, delta);
     return delta;
   }
 
@@ -806,7 +900,7 @@
             <input type="checkbox" class="switch" id="comments">
           </label>
           <label>
-            <span>Flash changes<small>A count briefly turns green when it goes up and red when it goes down</small></span>
+            <span>Show changes<small>When a count changes, its vote pill briefly shows +3 or −2 with a green or red glow</small></span>
             <input type="checkbox" class="switch" id="flashChanges">
           </label>
           <label>
