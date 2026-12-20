@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         REDDIT-Live-Votes
 // @namespace    https://github.com/xXSalamanderXx/Salamander-Userscripts
-// @version      1.4.4
+// @version      1.4.5
 // @description  Keeps every vote count on Reddit up to date (feeds, post pages, comments, profiles) instead of frozen until you reload, with exact counts on hover and an option to show whole numbers.
 // @author       xXSalamanderXx
 // @license      MIT
@@ -31,7 +31,7 @@
   'use strict';
 
   const KEY = 'lv-settings';
-  const VERSION = '1.4.4'; // fallback if the userscript manager does not expose GM_info
+  const VERSION = '1.4.5'; // fallback if the userscript manager does not expose GM_info
   const DEFAULTS = {
     enabled: true,
     refreshSeconds: 15,
@@ -361,27 +361,45 @@
       anchor.querySelector('button, a') || anchor;
     const css = getComputedStyle(inner);
     const height = parseFloat(css.height) >= 24 ? css.height : '32px';
+    const base = css.backgroundColor && css.backgroundColor !== 'rgba(0, 0, 0, 0)'
+      ? css.backgroundColor : 'var(--color-secondary-background, rgba(128, 128, 128, .15))';
+    // On hover Reddit's buttons turn a lighter grey: use Reddit's own hover
+    // colour when the page defines it, otherwise lighten the button's colour.
+    const redditHover = ['--color-secondary-background-hover', '--button-color-background-hover']
+      .map(v => css.getPropertyValue(v).trim()).find(Boolean);
+    const hoverBg = redditHover || `color-mix(in srgb, ${base} 82%, white)`;
     Object.assign(b.style, {
       display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '4px',
       flex: 'none', boxSizing: 'border-box', height, padding: '0 12px', margin: '0',
       border: '0', borderRadius: '9999px', cursor: 'pointer', whiteSpace: 'nowrap',
-      background: css.backgroundColor && css.backgroundColor !== 'rgba(0, 0, 0, 0)'
-        ? css.backgroundColor : 'var(--color-secondary-background, rgba(128, 128, 128, .15))',
+      background: base, transition: 'background-color .1s ease',
+      // Reddit covers each post with an invisible link to the post; its own
+      // buttons are positioned to sit above it, and so is this one.
+      position: 'relative', zIndex: '1', pointerEvents: 'auto',
       color: css.color, fontFamily: css.fontFamily, fontSize: css.fontSize || '12px',
       fontWeight: css.fontWeight || '600', lineHeight: '1',
     });
-    const hover = on => { b.style.backgroundImage = on ? 'linear-gradient(rgba(128, 128, 128, .18), rgba(128, 128, 128, .18))' : ''; };
+    const hover = on => { b.style.background = on ? hoverBg : base; };
     b.addEventListener('mouseenter', () => hover(true));
     b.addEventListener('mouseleave', () => hover(false));
-    // Open the settings with this post's stats, without opening the post.
-    b.addEventListener('click', e => {
-      e.preventDefault();
-      e.stopPropagation();
-      openUI(item);
-    });
-    for (const type of ['mousedown', 'pointerdown', 'auxclick']) b.addEventListener(type, e => e.stopPropagation());
+    // Clicks are handled on the window (see below), before Reddit sees them.
     b.lvValue = value;
     return b;
+  }
+
+  // A click on Net Gain opens the settings with this post's stats. It is
+  // caught on the window before anything else, because Reddit's own post
+  // handlers could otherwise swallow it or open the post instead.
+  for (const type of ['click', 'auxclick', 'mousedown', 'mouseup', 'pointerdown', 'pointerup']) {
+    addEventListener(type, e => {
+      const path = e.composedPath();
+      if (!path.some(n => n.nodeType === 1 && n.classList.contains('lv-net'))) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (type !== 'click' || e.button !== 0) return;
+      const item = path.find(n => n.nodeType === 1 && isItem(n));
+      if (item) openUI(item);
+    }, true);
   }
 
   function decorateNetGain(item) {
