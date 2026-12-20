@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         REDDIT-Live-Votes
 // @namespace    https://github.com/xXSalamanderXx/Salamander-Userscripts
-// @version      1.1.0
+// @version      1.2.0
 // @description  Keeps every vote count on Reddit up to date (feeds, post pages, comments, profiles) instead of frozen until you reload, with exact counts on hover and an option to show whole numbers.
 // @author       xXSalamanderXx
 // @license      MIT
@@ -21,16 +21,17 @@
 
 /* Every post and comment with a vote counter (feeds, post pages, profiles)
    is watched. The ones on screen, or about to scroll onto it, get their score
-   fetched again from Reddit's API once it is older than the update rate, up
-   to 100 per request. The count itself stays Reddit's own element: the score
-   is written into it, so Reddit keeps formatting and styling it. Whole numbers
-   and hover tooltips are drawn on top of that. Settings: Tampermonkey menu,
-   or Alt + Shift + V. */
+   fetched again once it is older than the update rate: from the Reddit API
+   (up to 100 per request) or, where Reddit blocks that, from the post's own
+   page, the same HTML a reload gets. The count itself stays Reddit's own
+   element: the score is written into it, so Reddit keeps formatting and
+   styling it. Whole numbers and hover tooltips are drawn on top of that.
+   Settings: userscript menu, or Alt + Shift + V. */
 (() => {
   'use strict';
 
   const KEY = 'lv-settings';
-  const VERSION = '1.1.0'; // fallback if the userscript manager does not expose GM_info
+  const VERSION = '1.2.0'; // fallback if the userscript manager does not expose GM_info
   const DEFAULTS = {
     enabled: true,
     refreshSeconds: 15,
@@ -39,15 +40,19 @@
     comments: true,
     flashChanges: true,
     pauseHidden: true,
+    source: 'auto',
   };
+  const SOURCES = ['auto', 'api', 'page'];
   const TOGGLES = ['exactNumbers', 'hoverExact', 'comments', 'flashChanges', 'pauseHidden'];
   const MIN_SECONDS = 5;
   const MAX_SECONDS = 120;
 
-  const MIN_REQUEST_GAP = 3000;     // never ask Reddit more often than this
+  const API_GAP = 3000;             // at most one API request per 3 seconds
+  const PAGE_GAP = 1500;            // at most one post page per 1.5 seconds
+  const API_RETRY_MS = 10 * 60 * 1000; // after the API fails, try it again this much later
   const MAX_BACKOFF = 2 * 60 * 1000;
   const AFTER_VOTE_DELAY = 2000;    // re-check a count this long after you vote on it
-  const LOOKAHEAD = '400px 0px';    // also refresh counts about to scroll into view
+  const LOOKAHEAD_PX = 400;         // also refresh counts about to scroll into view
   const FLASH_MS = 1500;
   const ITEM_SELECTOR = 'shreddit-post, shreddit-comment, shreddit-profile-comment';
   const SCORE_TEXT = /^\s*(-?[\d.,\s\u00a0\u202f']*\d[KkMm]?|Vote)\s*$/;
@@ -62,6 +67,7 @@
     const s = { ...DEFAULTS, ...(saved && typeof saved === 'object' ? saved : {}) };
     for (const k of ['enabled', ...TOGGLES]) s[k] = !!s[k];
     s.refreshSeconds = clampSeconds(s.refreshSeconds);
+    if (!SOURCES.includes(s.source)) s.source = DEFAULTS.source;
     return s;
   };
 
@@ -138,13 +144,20 @@
     }
   });
 
+  const boxMissAt = new WeakMap(); // item -> last time no vote box was found
+
   function getBox(item) {
     const cached = boxes.get(item);
     if (cached && cached.isConnected) return cached;
+    // Items not drawn yet (or with no votes, like deleted comments) are
+    // searched again at most every 2 seconds.
+    if (Date.now() - (boxMissAt.get(item) || 0) < 2000) return null;
     const box = findBox(item);
+    if (!box) boxMissAt.set(item, Date.now());
     if (box) {
       boxes.set(item, box);
       boxItem.set(box, item);
+      queueDecorate(item);
       // Reddit redraws the count when you vote: draw our additions again.
       boxObserver.observe(box, {
         subtree: true, childList: true, characterData: true,
@@ -267,9 +280,19 @@
     }
   }
 
+  // Whether a shown count ("12.3K", "12,345", "987") stands for n.
+  function textShows(text, n) {
+    const m = text.trim().replace(/[,\s\u00a0\u202f']/g, '').match(/^(-?\d+(?:\.(\d+))?)([KkMm]?)$/);
+    if (!m) return false;
+    const mult = { k: 1e3, m: 1e6 }[m[3].toLowerCase()] || 1;
+    const decimals = m[2] ? m[2].length : 0;
+    return Math.abs(parseFloat(m[1]) * mult - n) <= mult * 0.5 * Math.pow(10, -decimals);
+  }
+
+  // Writes a fresh score into the page. Returns whether it changed.
   function applyScore(item, score) {
     const box = getBox(item);
-    if (!box) return;
+    if (!box) return false;
     const numbers = box.querySelectorAll('faceplate-number');
     let old = scoreOf(item);
     if (numbers.length) {
@@ -278,60 +301,165 @@
       numbers.forEach(n => {
         if (n.getAttribute('number') !== String(score)) n.setAttribute('number', String(score));
       });
+      // Reddit's number element normally redraws itself from its number
+      // attribute. If it did not, write the text ourselves.
+      setTimeout(() => {
+        numbers.forEach(n => {
+          if (n.isConnected && n.style.display !== 'none' && n.getAttribute('number') === String(score) &&
+              !textShows(n.textContent, score)) {
+            n.textContent = formatScore(score);
+          }
+        });
+      }, 150);
     }
     knownScore.set(item, score);
     decorate(item);
-    if (settings.flashChanges && old !== null && old !== score) flash(item, score > old);
+    const changed = old !== null && old !== score;
+    if (changed && settings.flashChanges) flash(item, score > old);
+    return changed;
   }
 
   // ---------- Which counts need a refresh ----------
 
-  const visible = new Set();
   const watched = new WeakSet();
+  const items = new Set();           // every post and comment seen, while on the page
   const refreshedAt = new WeakMap(); // item -> time its count was last current
-
-  const io = new IntersectionObserver(entries => {
-    for (const e of entries) {
-      if (e.isIntersecting) {
-        visible.add(e.target);
-        queueDecorate(e.target); // it may have finished rendering by now
-      } else {
-        visible.delete(e.target);
-      }
-    }
-    schedule(0);
-  }, { rootMargin: LOOKAHEAD });
 
   function watchItems() {
     for (const item of document.querySelectorAll(ITEM_SELECTOR)) {
       if (watched.has(item)) continue;
       watched.add(item);
+      items.add(item);
       refreshedAt.set(item, Date.now()); // a new item came with a current count
-      io.observe(item);
       queueDecorate(item);
     }
-    for (const item of visible) {
-      if (!item.isConnected) visible.delete(item);
+    for (const item of items) {
+      if (!item.isConnected) items.delete(item);
     }
+  }
+
+  // On screen, or about to scroll onto it. The vote box is measured rather
+  // than the item, because Reddit's custom elements may have no box of their own.
+  function nearScreen(item) {
+    const box = getBox(item);
+    const el = box ? (box.nodeType === 11 ? box.host : box) : item;
+    const r = el.getBoundingClientRect();
+    if (!r.width && !r.height) return false;
+    return r.bottom > -LOOKAHEAD_PX && r.top < innerHeight + LOOKAHEAD_PX;
   }
 
   function dueItems() {
     const cutoff = Date.now() - settings.refreshSeconds * 1000;
     const due = [];
-    for (const item of visible) {
-      if (item.isConnected && isTracked(item) && (refreshedAt.get(item) || 0) <= cutoff && itemId(item)) {
+    for (const item of items) {
+      if (item.isConnected && isTracked(item) && (refreshedAt.get(item) || 0) <= cutoff &&
+          itemId(item) && nearScreen(item)) {
         due.push(item);
       }
     }
-    return due;
+    return due.sort((a, b) => (refreshedAt.get(a) || 0) - (refreshedAt.get(b) || 0));
   }
 
-  // ---------- Fetching ----------
+  // ---------- Getting scores from Reddit ----------
 
+  // Source 1, the Reddit API: up to 100 scores in one small request. Reddit
+  // has blocked its .json endpoints for many visitors since 2026, so a failure
+  // here switches to source 2 for a while.
+  async function fetchApi(ids) {
+    const res = await fetch('/api/info.json?raw_json=1&id=' + ids.join(','), {
+      credentials: 'include',
+      cache: 'no-store',
+      headers: { Accept: 'application/json' },
+    });
+    if (!res.ok) throw new Error(`Reddit API answered HTTP ${res.status}`);
+    if (!/json/i.test(res.headers.get('content-type') || '')) {
+      throw new Error('Reddit API sent a web page instead of data');
+    }
+    const json = await res.json();
+    const scores = new Map();
+    for (const child of (json && json.data && json.data.children) || []) {
+      const d = child && child.data;
+      if (d && d.name && typeof d.score === 'number' && !d.hide_score && !d.score_hidden) {
+        scores.set(d.name, d.score);
+      }
+    }
+    if (!scores.size) throw new Error('Reddit API returned no scores');
+    return scores;
+  }
+
+  // Source 2, the post's own page: the same HTML a reload gets, where every
+  // post and comment carries its current score in a score attribute.
+  const TAG = /<(shreddit-post|shreddit-comment-action-row|shreddit-comment)\b((?:[^>"']|"[^"]*"|'[^']*')*)>/gi;
+  const ATTR = /([\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
+
+  function parseScores(html) {
+    const scores = new Map();
+    let openComment = null; // the comment whose action row comes next
+    let sawItems = false;
+    for (const [, tagName, attrText] of html.matchAll(TAG)) {
+      const attrs = {};
+      for (const [, name, v1, v2] of attrText.matchAll(ATTR)) attrs[name.toLowerCase()] = v1 !== undefined ? v1 : v2;
+      const tag = tagName.toLowerCase();
+      const score = attrs.score !== undefined && attrs.score !== '' && Number.isFinite(Number(attrs.score))
+        ? Number(attrs.score) : null;
+      if (tag === 'shreddit-post') {
+        sawItems = true;
+        let id = /^t3_/i.test(attrs.id || '') ? attrs.id : null;
+        const m = !id && (attrs.permalink || '').match(/\/comments\/([a-z0-9]+)/i);
+        if (m) id = 't3_' + m[1];
+        if (id && score !== null) scores.set(id, score);
+      } else if (tag === 'shreddit-comment') {
+        sawItems = true;
+        openComment = /^t1_/i.test(attrs.thingid || '') ? attrs.thingid : null;
+        if (openComment && score !== null) {
+          scores.set(openComment, score);
+          openComment = null;
+        }
+      } else if (openComment && score !== null) {
+        scores.set(openComment, score); // shreddit-comment-action-row
+        openComment = null;
+      }
+    }
+    if (!sawItems) throw new Error('Reddit sent a page with no posts (a bot check?)');
+    return scores;
+  }
+
+  async function fetchPage(url) {
+    const res = await fetch(url, {
+      credentials: 'include',
+      cache: 'no-store',
+      headers: { Accept: 'text/html' },
+    });
+    if (!res.ok) throw new Error(`Post page answered HTTP ${res.status}`);
+    return parseScores(await res.text());
+  }
+
+  // The page whose HTML holds this item's current score.
+  function pageUrl(item) {
+    const here = location.pathname.match(/\/comments\/([a-z0-9]+)/i);
+    const id = itemId(item) || '';
+    if (here && (item.localName === 'shreddit-comment' || id.toLowerCase() === 't3_' + here[1].toLowerCase())) {
+      return location.pathname + location.search; // keeps your comment sort
+    }
+    const link = item.getAttribute('permalink') || item.getAttribute('href') || '';
+    if (!/\/comments\//i.test(link)) return null;
+    try {
+      return new URL(link, location.origin).pathname;
+    } catch {
+      return null;
+    }
+  }
+
+  // ---------- Refreshing ----------
+
+  const status = { source: '', at: 0, counts: 0, changed: 0, error: '', apiError: '' };
+  let apiPausedUntil = 0;
   let busy = false;
   let lastRequest = 0;
-  let gap = MIN_REQUEST_GAP;
+  let gap = 0;
   let timer = 0;
+
+  const log = (...args) => console.info('[Live Votes]', ...args);
 
   function schedule(delay) {
     clearTimeout(timer);
@@ -339,7 +467,7 @@
   }
 
   async function tick() {
-    if (busy || !settings.enabled) return;            // settings changes restart it
+    if (busy || !settings.enabled) return;               // settings changes restart it
     if (settings.pauseHidden && document.hidden) return; // resumes on visibilitychange
 
     const wait = lastRequest + gap - Date.now();
@@ -354,37 +482,71 @@
       return;
     }
 
-    const batch = due.slice(0, 100);
-    const ids = [...new Set(batch.map(itemId))];
     busy = true;
     lastRequest = Date.now();
+    let scores = null;
+    let source = '';
+    let batch = [];
     try {
-      const res = await fetch('/api/info.json?raw_json=1&id=' + ids.join(','), {
-        credentials: 'include',
-        cache: 'no-store',
-      });
-      if (!res.ok) throw new Error('HTTP ' + res.status);
-      const json = await res.json();
-      const info = new Map();
-      for (const child of (json && json.data && json.data.children) || []) {
-        if (child && child.data && child.data.name) info.set(child.data.name, child.data);
-      }
-      const now = Date.now();
-      for (const item of batch) {
-        refreshedAt.set(item, now);
-        const data = info.get(itemId(item));
-        if (settings.enabled && data && !data.hide_score && !data.score_hidden && typeof data.score === 'number') {
-          applyScore(item, data.score);
+      const useApi = settings.source === 'api' ||
+        (settings.source === 'auto' && Date.now() >= apiPausedUntil);
+      if (useApi) {
+        batch = due.slice(0, 100);
+        try {
+          scores = await fetchApi([...new Set(batch.map(itemId))]);
+          source = 'Reddit API';
+          status.apiError = '';
+        } catch (err) {
+          if (settings.source === 'api') throw err;
+          status.apiError = err.message;
+          apiPausedUntil = Date.now() + API_RETRY_MS;
+          log(`${err.message}; reading post pages instead for ${API_RETRY_MS / 60000} minutes`);
         }
       }
-      gap = MIN_REQUEST_GAP;
-    } catch {
-      // Rate limited or offline: slow down, and try these again later.
-      gap = Math.min(gap * 2, MAX_BACKOFF);
+      if (!scores) {
+        const first = due.find(pageUrl);
+        // Items with no page to read from: don't keep them at the front of the queue.
+        for (const item of due) if (!pageUrl(item)) refreshedAt.set(item, Date.now());
+        if (!first) return;
+        const url = pageUrl(first);
+        batch = due.filter(item => pageUrl(item) === url);
+        scores = await fetchPage(url);
+        source = 'post pages';
+      }
+
+      // Everything the answer covers gets updated, not only the due items:
+      // one post page refreshes all its comments too.
+      const now = Date.now();
+      let counts = 0;
+      let changed = 0;
+      for (const item of batch) refreshedAt.set(item, now);
+      for (const item of items) {
+        if (!item.isConnected || !isTracked(item)) continue;
+        const score = scores.get(itemId(item));
+        if (score === undefined) continue;
+        refreshedAt.set(item, now);
+        counts++;
+        if (applyScore(item, score)) changed++;
+      }
+      Object.assign(status, { source, at: now, counts, changed, error: '' });
+      gap = source === 'Reddit API' ? API_GAP : PAGE_GAP;
+    } catch (err) {
+      // Rate limited, offline or blocked: slow down and try again later.
+      status.error = err.message;
+      gap = Math.min(Math.max(gap, PAGE_GAP) * 2, MAX_BACKOFF);
+      log(err.message);
     } finally {
       busy = false;
       schedule(0);
+      if (ui) ui.renderStatus();
     }
+  }
+
+  function refreshNow() {
+    for (const item of items) refreshedAt.set(item, 0);
+    gap = 0;
+    apiPausedUntil = 0;
+    schedule(0);
   }
 
   function decorateAll() {
@@ -494,6 +656,16 @@
     .options label + label { border-top: 1px solid var(--edge); padding-top: 9px; margin-top: 4px; }
     .options small { display: block; color: var(--muted); font-size: 12px; }
     .reset-row { display: flex; justify-content: flex-end; margin-top: 12px; }
+    .status { display: flex; align-items: flex-start; gap: 10px; }
+    .dot { width: 9px; height: 9px; border-radius: 50%; flex: none; margin-top: 6px; background: var(--muted); }
+    .dot.ok { background: #2fbf71; box-shadow: 0 0 0 3px color-mix(in srgb, #2fbf71 25%, transparent); }
+    .dot.bad { background: #ff4d4f; box-shadow: 0 0 0 3px color-mix(in srgb, #ff4d4f 25%, transparent); }
+    #statusText { flex: 1; min-width: 0; }
+    #statusText small { display: block; color: var(--muted); font-size: 12px; }
+    .segmented { display: flex; padding: 3px; border-radius: 12px; background: var(--bg); border: 1px solid var(--edge); }
+    .segmented button { flex: 1; border: 0; border-radius: 9px; padding: 7px 8px; background: none; color: var(--muted);
+      font-weight: 600; font-size: 13px; }
+    .segmented button[aria-checked="true"] { background: var(--accent); color: #fff; }
 
     footer { margin-top: 12px; text-align: center; color: var(--muted); font-size: 12px; }
     .support { margin-top: 14px; padding: 14px; border-radius: 16px; background: var(--card); border: 1px solid var(--edge); }
@@ -524,6 +696,17 @@
       <div id="body">
         <div class="card">
           <div class="card-head">
+            <span class="label">Status</span>
+            <button type="button" class="ghost" id="refreshNow">Update now</button>
+          </div>
+          <div class="status">
+            <span class="dot" id="dot"></span>
+            <span id="statusText"></span>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
             <span class="label">Update rate</span>
           </div>
           <div class="rate">
@@ -539,6 +722,16 @@
             <button type="button" class="chip" data-s="120">120s</button>
           </div>
           <p class="hint">A vote count on screen is fetched again once it is this many seconds old. Up to 100 counts go in one request, and never more than one request every 3 seconds.</p>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><span class="label">Data source</span></div>
+          <div class="segmented" role="radiogroup" aria-label="Data source" id="sources">
+            <button type="button" role="radio" data-source="auto">Automatic</button>
+            <button type="button" role="radio" data-source="api">Reddit API</button>
+            <button type="button" role="radio" data-source="page">Post pages</button>
+          </div>
+          <p class="hint" id="sourceHint"></p>
         </div>
 
         <div class="card options">
@@ -606,7 +799,51 @@
       }
     };
 
+    const SOURCE_HINTS = {
+      auto: 'Uses the Reddit API, which gets up to 100 counts per request. If Reddit blocks it, reads post pages instead and tries the API again every 10 minutes.',
+      api: 'Only the Reddit API: up to 100 counts per request. Reddit blocks it for many people since 2026, and then nothing updates.',
+      page: 'Reads the same post pages a reload would, one post per request. Always matches what a reload shows, at the cost of more data.',
+    };
+
+    const ago = t => {
+      const s = Math.max(0, Math.round((Date.now() - t) / 1000));
+      return s < 60 ? `${s} s ago` : `${Math.round(s / 60)} min ago`;
+    };
+
+    const renderStatus = () => {
+      const dot = $('dot');
+      let main;
+      let detail = '';
+      if (!settings.enabled) {
+        main = 'Turned off';
+      } else if (status.error) {
+        main = `Problem: ${status.error}`;
+        detail = 'Trying again shortly.';
+      } else if (status.at) {
+        main = `Updated ${ago(status.at)} from ${status.source}`;
+        detail = `${status.counts} count${status.counts === 1 ? '' : 's'} checked, ${status.changed} changed.`;
+      } else {
+        main = 'Waiting for the counts on screen to get older than the update rate';
+      }
+      if (status.apiError && settings.source === 'auto' && settings.enabled) {
+        detail += `${detail ? ' ' : ''}Reddit API unavailable (${status.apiError}), so post pages are used.`;
+      }
+      dot.className = 'dot' + (!settings.enabled ? '' : status.error ? ' bad' : status.at ? ' ok' : '');
+      $('statusText').textContent = main;
+      if (detail) {
+        const small = document.createElement('small');
+        small.textContent = detail;
+        $('statusText').append(small);
+      }
+    };
+    const statusTimer = setInterval(renderStatus, 1000);
+
     const render = () => {
+      for (const b of $('sources').children) {
+        b.setAttribute('aria-checked', String(b.dataset.source === settings.source));
+      }
+      $('sourceHint').textContent = SOURCE_HINTS[settings.source];
+      renderStatus();
       $('enabled').checked = settings.enabled;
       $('body').classList.toggle('off', !settings.enabled);
       $('rate').value = settings.refreshSeconds;
@@ -632,7 +869,17 @@
     }
     $('reset').addEventListener('click', () => { settings = { ...DEFAULTS }; save(); });
 
-    const close = () => { host.remove(); ui = null; };
+    $('sources').addEventListener('click', e => {
+      const b = e.target.closest('button[data-source]');
+      if (!b || b.dataset.source === settings.source) return;
+      settings.source = b.dataset.source;
+      status.error = '';
+      apiPausedUntil = 0;
+      save();
+    });
+    $('refreshNow').addEventListener('click', () => { refreshNow(); renderStatus(); });
+
+    const close = () => { clearInterval(statusTimer); host.remove(); ui = null; };
     $('close').addEventListener('click', close);
     $('backdrop').addEventListener('mousedown', e => { if (e.target === $('backdrop')) close(); });
     const onKey = e => { if (e.key === 'Escape') close(); };
@@ -640,7 +887,7 @@
     document.documentElement.append(host);
     render();
     $('close').focus();
-    return { render, close, onKey, host };
+    return { render, renderStatus, close, onKey, host };
   };
 
   const toggleUI = () => { if (ui) ui.close(); else ui = buildUI(); };
