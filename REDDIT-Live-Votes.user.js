@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         REDDIT-Live-Votes
 // @namespace    https://github.com/xXSalamanderXx/Salamander-Userscripts
-// @version      1.4.3
+// @version      1.4.4
 // @description  Keeps every vote count on Reddit up to date (feeds, post pages, comments, profiles) instead of frozen until you reload, with exact counts on hover and an option to show whole numbers.
 // @author       xXSalamanderXx
 // @license      MIT
@@ -31,7 +31,7 @@
   'use strict';
 
   const KEY = 'lv-settings';
-  const VERSION = '1.4.3'; // fallback if the userscript manager does not expose GM_info
+  const VERSION = '1.4.4'; // fallback if the userscript manager does not expose GM_info
   const DEFAULTS = {
     enabled: true,
     refreshSeconds: 15,
@@ -40,11 +40,12 @@
     comments: true,
     flashChanges: true,
     flashOwnVotes: false,
+    netGain: false,
     pauseHidden: true,
     source: 'auto',
   };
   const SOURCES = ['auto', 'api', 'page'];
-  const TOGGLES = ['exactNumbers', 'hoverExact', 'comments', 'flashChanges', 'flashOwnVotes', 'pauseHidden'];
+  const TOGGLES = ['exactNumbers', 'hoverExact', 'comments', 'flashChanges', 'flashOwnVotes', 'netGain', 'pauseHidden'];
   const MIN_SECONDS = 5;
   const MAX_SECONDS = 120;
 
@@ -256,6 +257,11 @@
     if (!item.isConnected) return;
     const box = getBox(item);
     if (!box) return;
+    decorateCount(item, box);
+    if (item.localName === 'shreddit-post') decorateNetGain(item);
+  }
+
+  function decorateCount(item, box) {
     const numbers = box.querySelectorAll('faceplate-number');
     if (numbers.length) {
       const known = knownScore.get(item);
@@ -271,6 +277,143 @@
     if (node.nodeValue.trim() !== text && (on || knownScore.has(item))) node.nodeValue = text;
     setTip(node.parentNode, on && !settings.exactNumbers && settings.hoverExact && Math.abs(score) >= 1000
       ? exact(score) : '');
+  }
+
+  // ---------- Net gain ----------
+
+  // Each post's count when it was first seen in this tab (through reloads
+  // and other Reddit pages, until the tab is closed or stats are reset).
+  // Net gain is the count now minus that, leaving out your own votes.
+  const NET_KEY = 'lv-net-gain';
+  const NET_MAX = 3000; // posts remembered; the oldest are dropped past this
+  const loadNet = () => {
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(NET_KEY));
+      if (saved && typeof saved === 'object') return saved;
+    } catch { /* storage blocked */ }
+    return {};
+  };
+  let netBase = loadNet(); // post id -> { base, at }
+  let netSaveTimer = 0;
+  const saveNet = () => {
+    clearTimeout(netSaveTimer);
+    netSaveTimer = setTimeout(() => {
+      const ids = Object.keys(netBase);
+      if (ids.length > NET_MAX) {
+        ids.sort((a, b) => netBase[a].at - netBase[b].at)
+          .slice(0, ids.length - NET_MAX).forEach(id => delete netBase[id]);
+      }
+      try {
+        sessionStorage.setItem(NET_KEY, JSON.stringify(netBase));
+      } catch { /* storage blocked */ }
+    }, 500);
+  };
+
+  // { base, at, now, gain } for a post, recording its first count if new.
+  function netInfo(item) {
+    const id = itemId(item);
+    const now = shownScore(item);
+    if (!id || now === null) return null;
+    let rec = netBase[id];
+    if (!rec) {
+      rec = netBase[id] = { base: now, at: Date.now() };
+      saveNet();
+    }
+    return { ...rec, now, gain: now - rec.base };
+  }
+
+  // Your own vote moves the count but not the post's popularity.
+  function netOwnVote(item, delta) {
+    const rec = netBase[itemId(item)];
+    if (rec) {
+      rec.base += delta;
+      saveNet();
+    }
+  }
+
+  const NET_GREEN = '#1aa260';
+  const NET_RED = '#ea4335';
+  const netBadges = new WeakMap(); // post -> its Net Gain button
+  const netTries = new WeakMap();  // post -> times its Share button was not found
+
+  const signed = n => (n > 0 ? '+' : n < 0 ? '\u2212' : '') +
+    (settings.exactNumbers ? exact(Math.abs(n)) : formatScore(Math.abs(n)));
+  const clock = t => new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+
+  // Reddit's Share button, the last of the buttons under a post.
+  function shareButton(item) {
+    return deepFind(item, 'shreddit-post-share-button, [data-post-click-location="share"]')[0] ||
+      deepFind(item, '[data-post-click-location="comments-button"]')[0] || null;
+  }
+
+  function makeNetBadge(item, anchor) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'lv-net';
+    const label = document.createElement('span');
+    label.textContent = 'Net Gain:';
+    const value = document.createElement('span');
+    Object.assign(value.style, { fontWeight: '700', fontVariantNumeric: 'tabular-nums' });
+    b.append(label, value);
+    // Styled like the Share button next to it: copy its look, so it follows
+    // Reddit's light and dark themes.
+    const inner = (anchor.shadowRoot && anchor.shadowRoot.querySelector('button, a')) ||
+      anchor.querySelector('button, a') || anchor;
+    const css = getComputedStyle(inner);
+    const height = parseFloat(css.height) >= 24 ? css.height : '32px';
+    Object.assign(b.style, {
+      display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '4px',
+      flex: 'none', boxSizing: 'border-box', height, padding: '0 12px', margin: '0',
+      border: '0', borderRadius: '9999px', cursor: 'pointer', whiteSpace: 'nowrap',
+      background: css.backgroundColor && css.backgroundColor !== 'rgba(0, 0, 0, 0)'
+        ? css.backgroundColor : 'var(--color-secondary-background, rgba(128, 128, 128, .15))',
+      color: css.color, fontFamily: css.fontFamily, fontSize: css.fontSize || '12px',
+      fontWeight: css.fontWeight || '600', lineHeight: '1',
+    });
+    const hover = on => { b.style.backgroundImage = on ? 'linear-gradient(rgba(128, 128, 128, .18), rgba(128, 128, 128, .18))' : ''; };
+    b.addEventListener('mouseenter', () => hover(true));
+    b.addEventListener('mouseleave', () => hover(false));
+    // Open the settings with this post's stats, without opening the post.
+    b.addEventListener('click', e => {
+      e.preventDefault();
+      e.stopPropagation();
+      openUI(item);
+    });
+    for (const type of ['mousedown', 'pointerdown', 'auxclick']) b.addEventListener(type, e => e.stopPropagation());
+    b.lvValue = value;
+    return b;
+  }
+
+  function decorateNetGain(item) {
+    let badge = netBadges.get(item);
+    const info = netInfo(item); // recorded even while the badge is off
+    if (!settings.enabled || !settings.netGain || !info) {
+      if (badge) badge.remove();
+      return;
+    }
+    if (!badge || !badge.isConnected) {
+      const anchor = shareButton(item);
+      if (!anchor) {
+        // The button row may not be drawn yet: look again a few times.
+        const tries = netTries.get(item) || 0;
+        if (tries < 10) {
+          netTries.set(item, tries + 1);
+          setTimeout(() => queueDecorate(item), 1000);
+        }
+        return;
+      }
+      badge = badge || makeNetBadge(item, anchor);
+      // Keep it in the button row: next to Share, inside any wrapper of it.
+      anchor.after(badge);
+      netBadges.set(item, badge);
+    }
+    const text = signed(info.gain) || '0';
+    if (badge.lvValue.textContent !== text) badge.lvValue.textContent = text;
+    const color = info.gain > 0 ? NET_GREEN : info.gain < 0 ? NET_RED : '';
+    if (badge.lvValue.style.color !== color) badge.lvValue.style.color = color;
+    const tip = `Change in votes since ${clock(info.at)}, when this post was first seen (your own votes not included). Click for more stats.`;
+    if (badge.title !== tip) badge.title = tip;
+    badge.setAttribute('aria-label', `Net gain ${text} votes. Open Live Votes stats`);
   }
 
   const decorateQueue = new Set();
@@ -618,6 +761,11 @@
   const resetStats = () => {
     stats = freshStats();
     saveStats();
+    netBase = {};
+    try {
+      sessionStorage.removeItem(NET_KEY);
+    } catch { /* storage blocked */ }
+    decorateAll();
   };
   let apiPausedUntil = 0;
   let busy = false;
@@ -795,6 +943,7 @@
       const delta = dirAfter - dirBefore;
       const after = before + delta;
       ownVotes.set(item, { before, after, until: Date.now() + OWN_VOTE_MS });
+      if (item.localName === 'shreddit-post') netOwnVote(item, delta);
       applyScore(item, after, delta);
     };
     for (const ms of [0, 60, 200, 500, 1000]) setTimeout(check, ms);
@@ -902,6 +1051,11 @@
       stroke-linecap: round; stroke-linejoin: round; }
     .stat.up b { color: #2fbf71; }
     .stat.down b { color: #ff4d4f; }
+    .post-title { margin: 0 0 10px; font-weight: 600; overflow: hidden; display: -webkit-box;
+      -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+    #postSince { font-size: 12px; color: var(--muted); }
+    .stat.gain b { color: #2fbf71; }
+    .stat.loss b { color: #ff4d4f; }
     .small-btn { padding: 3px 9px; font-size: 12px; }
     .segmented { display: flex; padding: 3px; border-radius: 12px; background: var(--bg); border: 1px solid var(--edge); }
     .segmented button { flex: 1; border: 0; border-radius: 9px; padding: 7px 8px; background: none; color: var(--muted);
@@ -935,6 +1089,21 @@
       </header>
 
       <div id="body">
+        <div class="card" id="postCard" hidden>
+          <div class="card-head">
+            <span class="label">This post</span>
+            <span id="postSince"></span>
+          </div>
+          <p class="post-title" id="postTitle"></p>
+          <div class="stats">
+            <div class="stat" id="postNetStat"><b id="postNet"></b><span>Net gain</span></div>
+            <div class="stat"><b id="postNow"></b><span>Votes now</span></div>
+            <div class="stat"><b id="postStart"></b><span>Votes when first seen</span></div>
+            <div class="stat"><b id="postRate"></b><span>Votes per hour</span></div>
+          </div>
+          <p class="hint">Net gain is how much this post's votes changed since it was first seen in this tab. Your own votes are not included.</p>
+        </div>
+
         <div class="card">
           <div class="card-head">
             <span class="label">Status</span>
@@ -954,7 +1123,7 @@
             <div class="stat"><b id="statChanged"></b><span>Counts changed</span></div>
             <div class="stat"><b id="statRequests"></b><span>Requests to Reddit</span></div>
           </div>
-          <p class="hint">Upvotes and downvotes are the rises and falls in counts seen while updating, since this tab opened or the last reset. Your own votes are not included.</p>
+          <p class="hint">Upvotes and downvotes are the rises and falls in counts seen while updating, since this tab opened or the last reset. Your own votes are not included. Reset also restarts every post's net gain.</p>
         </div>
 
         <div class="card">
@@ -1008,6 +1177,10 @@
             <input type="checkbox" class="switch" id="flashOwnVotes">
           </label>
           <label>
+            <span>Net gain on posts<small>Shows Net Gain: +20 next to each post's Share button: how much its votes changed since it was first seen in this tab. Click it for more stats</small></span>
+            <input type="checkbox" class="switch" id="netGain">
+          </label>
+          <label>
             <span>Pause in background tabs<small>No updates while you are looking at another tab</small></span>
             <input type="checkbox" class="switch" id="pauseHidden">
           </label>
@@ -1039,7 +1212,7 @@
     return htmlPolicy.createHTML(html);
   };
 
-  const buildUI = () => {
+  const buildUI = post => {
     const host = document.createElement('div');
     host.id = 'lv-root';
     const root = host.attachShadow({ mode: 'closed' });
@@ -1092,12 +1265,27 @@
       $('statRequests').textContent = exact(st.requests);
       $('statsSince').textContent = `since ${new Date(st.since).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`;
       $('statusText').textContent = main;
+      renderPost();
       if (detail) {
         const small = document.createElement('small');
         small.textContent = detail;
         $('statusText').append(small);
       }
     };
+    function renderPost() {
+      const info = post && post.isConnected ? netInfo(post) : null;
+      $('postCard').hidden = !info;
+      if (!info) return;
+      $('postTitle').textContent = post.getAttribute('post-title') || '';
+      $('postTitle').hidden = !post.getAttribute('post-title');
+      $('postSince').textContent = `since ${clock(info.at)}`;
+      $('postNet').textContent = signed(info.gain) || '0';
+      $('postNetStat').className = 'stat' + (info.gain > 0 ? ' gain' : info.gain < 0 ? ' loss' : '');
+      $('postNow').textContent = exact(info.now);
+      $('postStart').textContent = exact(info.base);
+      const hours = (Date.now() - info.at) / 3600000;
+      $('postRate').textContent = hours < 1 / 60 ? '\u2013' : signed(Math.round(info.gain / hours)) || '0';
+    }
     const statusTimer = setInterval(renderStatus, 1000);
 
     const render = () => {
@@ -1154,6 +1342,11 @@
   };
 
   const toggleUI = () => { if (ui) ui.close(); else ui = buildUI(); };
+  // Opened from a post's Net Gain: that post's stats show at the top.
+  const openUI = post => {
+    if (ui) ui.close();
+    ui = buildUI(post);
+  };
 
   if (window.top === window) {
     GM_registerMenuCommand('Live Votes settings', toggleUI);
