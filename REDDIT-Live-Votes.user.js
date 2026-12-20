@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         REDDIT-Live-Votes
 // @namespace    https://github.com/xXSalamanderXx/Salamander-Userscripts
-// @version      1.4.1
+// @version      1.4.2
 // @description  Keeps every vote count on Reddit up to date (feeds, post pages, comments, profiles) instead of frozen until you reload, with exact counts on hover and an option to show whole numbers.
 // @author       xXSalamanderXx
 // @license      MIT
@@ -31,7 +31,7 @@
   'use strict';
 
   const KEY = 'lv-settings';
-  const VERSION = '1.4.1'; // fallback if the userscript manager does not expose GM_info
+  const VERSION = '1.4.2'; // fallback if the userscript manager does not expose GM_info
   const DEFAULTS = {
     enabled: true,
     refreshSeconds: 15,
@@ -169,14 +169,22 @@
 
   // ---------- Showing counts ----------
 
+  // Rounded the way Reddit rounds: 987, 8K, 12K, 1.2M.
+  let compactFormat = null;
   function formatScore(n) {
-    const abs = Math.abs(n);
-    const trim = s => s.replace(/\.0$/, '');
-    if (abs < 1000) return String(n);
-    if (abs < 100000) return trim((n / 1000).toFixed(1)) + 'K';
-    if (abs < 1000000) return Math.round(n / 1000) + 'K';
-    return trim((n / 1000000).toFixed(1)) + 'M';
+    if (Math.abs(n) < 1000) return String(n);
+    if (!compactFormat) {
+      try {
+        compactFormat = new Intl.NumberFormat(document.documentElement.lang || 'en', { notation: 'compact' });
+      } catch {
+        compactFormat = new Intl.NumberFormat('en', { notation: 'compact' });
+      }
+    }
+    return compactFormat.format(n);
   }
+
+  // A count written out in full ("8013", "8,013"), not rounded.
+  const FULL_NUMBER = /^\s*-?\d[\d,.\s\u00a0\u202f']*\s*$/;
 
   const exact = n => n.toLocaleString();
 
@@ -209,6 +217,13 @@
     } else {
       if (twin) twin.remove();
       if (el.style.display === 'none') el.style.removeProperty('display');
+      // Reddit sometimes draws the same count in full (8013) and sometimes
+      // rounded (8K), depending on how the page was loaded. Keep it rounded,
+      // like the rest of Reddit, unless whole numbers are turned on.
+      if (on && Math.abs(n) >= 1000) {
+        if (!el.hasAttribute('pretty')) el.setAttribute('pretty', '');
+        if (FULL_NUMBER.test(el.textContent)) el.textContent = formatScore(n);
+      }
     }
     setTip(el, on && !settings.exactNumbers && settings.hoverExact && Math.abs(n) >= 1000 ? exact(n) : '');
   }
@@ -272,8 +287,8 @@
   }
 
   const COLORS = {
-    up: { base: 'rgba(47, 191, 113, .35)', fill: 'linear-gradient(to top, #1e9e58, #3ddc8c)', glow: '#2fbf71' },
-    down: { base: 'rgba(255, 77, 79, .35)', fill: 'linear-gradient(to bottom, #d63031, #ff6b6b)', glow: '#ff4d4f' },
+    up: { base: 'rgba(47, 191, 113, .35)', fill: 'linear-gradient(to top, #1e9e58, #3ddc8c)', glow: '196, 255, 222' },
+    down: { base: 'rgba(255, 77, 79, .35)', fill: 'linear-gradient(to bottom, #d63031, #ff6b6b)', glow: '255, 214, 214' },
   };
 
   // A "+3" or "−2" badge that covers the whole vote pill for a moment, so
@@ -325,17 +340,26 @@
       background: 'linear-gradient(110deg, transparent 30%, rgba(255, 255, 255, .45) 50%, transparent 70%)',
       transform: 'translateX(-120%)',
     });
+    // The glow shines inward from the pill's edge, so it never spills outside
+    // the pill (where Reddit may clip it to a square box).
+    const ring = document.createElement('span');
+    Object.assign(ring.style, { position: 'absolute', inset: '0', borderRadius: 'inherit' });
     const text = document.createElement('span');
     text.textContent = label;
     text.style.position = 'relative';
-    overlay.append(fill, shine, text);
+    overlay.append(fill, shine, ring, text);
     pill.append(overlay);
 
     const animations = [];
-    const run = (el, frames, options) => {
-      if (typeof el.animate === 'function') animations.push(el.animate(frames, { duration: FLASH_MS, ...options }));
+    // An easing in the options would bend the whole 1.8 s timeline and make
+    // every step land early, so it is applied to each step instead.
+    const run = (el, frames, { easing = 'linear', ...options } = {}) => {
+      if (typeof el.animate !== 'function') return;
+      const stepped = frames.map(f => ({ easing, ...f }));
+      animations.push(el.animate(stepped, { duration: FLASH_MS, ...options }));
     };
-    const glow = (blur, spread, alpha) => `0 0 ${blur}px ${spread}px ${c.glow}${alpha}`;
+    const glow = (blur, alpha) =>
+      `inset 0 0 0 1px rgba(${c.glow}, ${alpha * 0.8}), inset 0 0 ${blur}px ${Math.round(blur / 4)}px rgba(${c.glow}, ${alpha})`;
     // Reddit's arrows and number vanish at once and only come back as the
     // badge fades out, so the two never show on top of each other.
     for (const child of pill.children) {
@@ -345,12 +369,18 @@
     }
     // Fade in, hold, fade out.
     run(overlay, [
-      { opacity: 0, boxShadow: glow(0, 0, '00') },
-      { opacity: 1, boxShadow: glow(14, 3, 'cc'), offset: .12 },
-      { opacity: 1, boxShadow: glow(8, 1, '99'), offset: .6 },
-      { opacity: 1, boxShadow: glow(10, 2, 'aa'), offset: .8 },
-      { opacity: 0, boxShadow: glow(0, 0, '00') },
+      { opacity: 0 },
+      { opacity: 1, offset: .12 },
+      { opacity: 1, offset: .8 },
+      { opacity: 0 },
     ], { easing: 'ease-out', fill: 'forwards' });
+    run(ring, [
+      { boxShadow: glow(4, 0) },
+      { boxShadow: glow(14, .9), offset: .2 },
+      { boxShadow: glow(8, .5), offset: .55 },
+      { boxShadow: glow(12, .75), offset: .75 },
+      { boxShadow: glow(4, 0) },
+    ], { easing: 'ease-in-out', fill: 'forwards' });
     if (!calm) {
       run(fill, [{ transform: 'scaleY(0)' }, { transform: 'scaleY(1)', offset: .3 }, { transform: 'scaleY(1)' }],
         { easing: 'cubic-bezier(.2, .8, .2, 1)', fill: 'forwards' });
@@ -359,8 +389,8 @@
       run(text, [
         { transform: `translateY(${gain ? 6 : -6}px) scale(.7)`, opacity: 0 },
         { transform: 'translateY(0) scale(1.15)', opacity: 1, offset: .2 },
-        { transform: 'translateY(0) scale(1)', offset: .35 },
-        { transform: 'translateY(0) scale(1)', offset: .8 },
+        { transform: 'translateY(0) scale(1)', opacity: 1, offset: .35 },
+        { transform: 'translateY(0) scale(1)', opacity: 1, offset: .8 },
         { transform: `translateY(${gain ? -4 : 4}px) scale(1)`, opacity: 0 },
       ], { easing: 'ease-out', fill: 'forwards' });
     }
