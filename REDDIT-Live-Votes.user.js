@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         REDDIT-Live-Votes
 // @namespace    https://github.com/xXSalamanderXx/Salamander-Userscripts
-// @version      1.4.2
+// @version      1.4.3
 // @description  Keeps every vote count on Reddit up to date (feeds, post pages, comments, profiles) instead of frozen until you reload, with exact counts on hover and an option to show whole numbers.
 // @author       xXSalamanderXx
 // @license      MIT
@@ -31,7 +31,7 @@
   'use strict';
 
   const KEY = 'lv-settings';
-  const VERSION = '1.4.2'; // fallback if the userscript manager does not expose GM_info
+  const VERSION = '1.4.3'; // fallback if the userscript manager does not expose GM_info
   const DEFAULTS = {
     enabled: true,
     refreshSeconds: 15,
@@ -39,11 +39,12 @@
     hoverExact: true,
     comments: true,
     flashChanges: true,
+    flashOwnVotes: false,
     pauseHidden: true,
     source: 'auto',
   };
   const SOURCES = ['auto', 'api', 'page'];
-  const TOGGLES = ['exactNumbers', 'hoverExact', 'comments', 'flashChanges', 'pauseHidden'];
+  const TOGGLES = ['exactNumbers', 'hoverExact', 'comments', 'flashChanges', 'flashOwnVotes', 'pauseHidden'];
   const MIN_SECONDS = 5;
   const MAX_SECONDS = 120;
 
@@ -52,6 +53,7 @@
   const API_RETRY_MS = 10 * 60 * 1000; // after the API fails, try it again this much later
   const MAX_BACKOFF = 2 * 60 * 1000;
   const AFTER_VOTE_DELAY = 2000;    // re-check a count this long after you vote on it
+  const OWN_VOTE_MS = 60 * 1000;    // how long a fetched count may still lack your vote
   const LOOKAHEAD_PX = 400;         // also refresh counts about to scroll into view
   const FLASH_MS = 1800;
   const ITEM_SELECTOR = 'shreddit-post, shreddit-comment, shreddit-profile-comment';
@@ -199,7 +201,13 @@
   }
 
   // A Reddit <faceplate-number>: optionally hidden behind a whole-number twin.
-  function decorateNumber(el) {
+  function decorateNumber(el, known) {
+    // Reddit may redraw its own, older count over ours (after you vote, for
+    // one): put the latest count we know of back.
+    if (settings.enabled && known !== undefined && el.getAttribute('number') !== String(known)) {
+      el.setAttribute('number', String(known));
+      if (!textShows(el.textContent, known)) el.textContent = formatScore(known);
+    }
     const next = el.nextElementSibling;
     let twin = next && next.classList.contains('lv-exact') ? next : null;
     const raw = el.getAttribute('number');
@@ -250,7 +258,8 @@
     if (!box) return;
     const numbers = box.querySelectorAll('faceplate-number');
     if (numbers.length) {
-      numbers.forEach(decorateNumber);
+      const known = knownScore.get(item);
+      numbers.forEach(n => decorateNumber(n, known));
       return;
     }
     // No number element: the count is plain text.
@@ -418,7 +427,8 @@
   }
 
   // Writes a fresh score into the page. Returns how much it changed by.
-  function applyScore(item, score) {
+  // ownDelta is set when the change is your own vote.
+  function applyScore(item, score, ownDelta) {
     const box = getBox(item);
     if (!box) return 0;
     const numbers = box.querySelectorAll('faceplate-number');
@@ -443,7 +453,11 @@
     knownScore.set(item, score);
     decorate(item);
     const delta = old === null ? 0 : score - old;
-    if (delta && settings.flashChanges) flash(item, delta);
+    if (ownDelta !== undefined) {
+      if (settings.flashOwnVotes) flash(item, ownDelta);
+    } else if (delta && settings.flashChanges) {
+      flash(item, delta);
+    }
     return delta;
   }
 
@@ -677,8 +691,15 @@
       for (const item of batch) refreshedAt.set(item, now);
       for (const item of items) {
         if (!item.isConnected || !isTracked(item)) continue;
-        const score = scores.get(itemId(item));
+        let score = scores.get(itemId(item));
         if (score === undefined) continue;
+        // Reddit can take a moment to count your vote: an answer that still
+        // shows the count from before it keeps the count you voted to.
+        const own = ownVotes.get(item);
+        if (own) {
+          if (now < own.until && score === own.before) score = own.after;
+          else ownVotes.delete(item);
+        }
         refreshedAt.set(item, now);
         counts++;
         const delta = applyScore(item, score);
@@ -725,13 +746,58 @@
 
   // ---------- Page events ----------
 
-  // Your own vote makes Reddit redraw its old count plus your vote: draw our
-  // additions again now, and fetch the real count shortly after.
+  // 1 upvoted, -1 downvoted, 0 not voted, null unknown.
+  function voteDir(item) {
+    const up = deepFind(item, 'button[upvote]')[0];
+    const down = deepFind(item, 'button[downvote]')[0];
+    if (up && down && up.hasAttribute('aria-pressed') && down.hasAttribute('aria-pressed')) {
+      if (up.getAttribute('aria-pressed') === 'true') return 1;
+      if (down.getAttribute('aria-pressed') === 'true') return -1;
+      return 0;
+    }
+    const type = item.getAttribute('vote-type');
+    if (type !== null) return type === 'upvote' ? 1 : type === 'downvote' ? -1 : 0;
+    return null;
+  }
+
+  // The count as shown right now.
+  function shownScore(item) {
+    const box = getBox(item);
+    const number = box && box.querySelector('faceplate-number');
+    if (number && number.hasAttribute('number')) {
+      const n = Number(number.getAttribute('number'));
+      if (Number.isFinite(n)) return n;
+    }
+    return scoreOf(item);
+  }
+
+  const ownVotes = new WeakMap(); // item -> { before, after, until }
+
+  // Your own vote changes the count by one at once, like Reddit's app: the
+  // count from before the click plus the change in your vote (+1, −1, or ±2
+  // when switching sides). Reddit's own redraw can't be relied on for this,
+  // since it starts from the count the page was loaded with.
   document.addEventListener('click', e => {
+    if (!settings.enabled) return;
     const path = e.composedPath();
     if (!path.some(n => n.nodeType === 1 && n.matches('button[upvote], button[downvote]'))) return;
     const item = path.find(n => n.nodeType === 1 && isItem(n));
     if (!item) return;
+    const before = shownScore(item);
+    const dirBefore = voteDir(item);
+    let applied = false;
+    // Wait for Reddit to mark the new vote (a logged-out click changes nothing).
+    const check = () => {
+      if (applied || !item.isConnected) return;
+      const dirAfter = voteDir(item);
+      if (before === null || dirBefore === null || dirAfter === null || dirAfter === dirBefore) return;
+      applied = true;
+      const delta = dirAfter - dirBefore;
+      const after = before + delta;
+      ownVotes.set(item, { before, after, until: Date.now() + OWN_VOTE_MS });
+      applyScore(item, after, delta);
+    };
+    for (const ms of [0, 60, 200, 500, 1000]) setTimeout(check, ms);
     setTimeout(() => queueDecorate(item), 150);
     setTimeout(() => {
       refreshedAt.set(item, 0);
@@ -936,6 +1002,10 @@
           <label>
             <span>Show changes<small>When a count changes, its vote pill briefly shows +3 or −2 with a green or red glow</small></span>
             <input type="checkbox" class="switch" id="flashChanges">
+          </label>
+          <label>
+            <span>Animate your own votes<small>Your upvote or downvote briefly shows +1 or −1 on the vote pill. The count changes either way</small></span>
+            <input type="checkbox" class="switch" id="flashOwnVotes">
           </label>
           <label>
             <span>Pause in background tabs<small>No updates while you are looking at another tab</small></span>
