@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         The-Words-Highlighter
 // @namespace    https://github.com/xXSalamanderXx/Salamander-Userscripts
-// @version      1.4.6
-// @description  Highlight your own list of words on every site, with your choice of colour and transparency.
+// @version      1.5.0
+// @description  Highlight your own list of words on every site or only on the sites you choose, with your choice of colour and transparency.
 // @author       xXSalamanderXx
 // @license      MIT
 // @match        *://*/*
@@ -26,7 +26,7 @@
   'use strict';
 
   const KEY = 'twh-config';
-  const VERSION = '1.4.6'; // fallback if the userscript manager does not expose GM_info
+  const VERSION = '1.5.0'; // fallback if the userscript manager does not expose GM_info
   const TAG = 'twh-hl';
   const DEFAULT_COLORS = [
     ['Red', '#ef4444'], ['Pink', '#ec4899'], ['Orange', '#f97316'],
@@ -34,11 +34,13 @@
   ];
   const DEFAULTS = {
     enabled: true,
-    words: [],            // [{text, color: '#rrggbb' | null, opacity: 0..1 | null}]; null = use default
+    words: [],            // [{text, color: '#rrggbb' | null, opacity: 0..1 | null, sites: ['youtube.com']}]; null = use default
     customColors: [],     // ['#rrggbb']
     color: '#facc15',     // default style, used by every word without its own colour
     opacity: 0.45,
-    excludedSites: [],    // ['youtube.com', ...]; also covers subdomains
+    excludedSites: [],    // ['youtube.com', ...]; also covers subdomains and other endings (.org, .com.au)
+    siteMode: 'all',      // 'all': words with no sites go everywhere; 'perSite': words with no sites go nowhere
+    knownSites: [],       // sites offered when assigning words, remembered for later
     wholeWord: true,
     caseSensitive: false,
   };
@@ -60,7 +62,7 @@
       .filter(w => w && typeof w.text === 'string' && w.text.trim())
       .map(w => {
         const own = isHex(w.color);
-        return { text: w.text.trim(), color: own ? w.color.toLowerCase() : null, opacity: own ? opacity(w.opacity) : null };
+        return { text: w.text.trim(), color: own ? w.color.toLowerCase() : null, opacity: own ? opacity(w.opacity) : null, sites: siteList(w.sites) };
       });
     // v1 stored a colour on every word; ones that match the default now follow it.
     if (!raw?.version) {
@@ -70,9 +72,14 @@
     if ((raw?.version || 1) < 3) cfg.caseSensitive = false;
     cfg.version = 3;
     cfg.customColors = Array.isArray(cfg.customColors) ? cfg.customColors.filter(isHex) : [];
-    cfg.excludedSites = [...new Set((Array.isArray(cfg.excludedSites) ? cfg.excludedSites : []).map(normalizeSite).filter(Boolean))];
+    cfg.excludedSites = siteList(cfg.excludedSites);
+    cfg.siteMode = cfg.siteMode === 'perSite' ? 'perSite' : 'all';
+    // Every site a word uses stays on the remembered list, one entry per site name.
+    cfg.knownSites = siteList([...(Array.isArray(cfg.knownSites) ? cfg.knownSites : []), ...cfg.words.flatMap(w => w.sites)])
+      .filter((site, i, all) => all.findIndex(x => sameSite(x, site)) === i);
     return cfg;
   };
+  function siteList(value) { return [...new Set((Array.isArray(value) ? value : []).map(normalizeSite).filter(Boolean))]; }
   function isHex(value) { return typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value); }
 
   // "https://www.YouTube.com/watch" -> "youtube.com"
@@ -86,13 +93,41 @@
       .replace(/^www\./, '')
       .replace(/\.$/, '');
   }
+  // A typed site, cleaned up, or '' if it does not look like one.
+  function parseSite(value) {
+    const site = normalizeSite(value);
+    return site && /^[a-z0-9.-]+$/.test(site) && (site.includes('.') || site === 'localhost') ? site : '';
+  }
+  // Labels that sit in front of a country ending: amazon.co.uk, abc.net.au, example.com.br ...
+  const SECOND_LEVEL = new Set(['co', 'com', 'net', 'org', 'gov', 'edu', 'ac', 'or', 'ne', 'gob', 'mil', 'nic', 'ltd', 'plc', 'sch']);
+  // A site's name without its ending, so "amazon.com", "amazon.org" and "amazon.com.au" all give "amazon".
+  function siteBase(site) {
+    if (/^[\d.]+$/.test(site) || site.includes(':')) return site; // IP address
+    const parts = site.split('.');
+    if (parts.length < 2) return site;
+    parts.pop();
+    if (parts.length > 1 && SECOND_LEVEL.has(parts[parts.length - 1])) parts.pop();
+    return parts.join('.');
+  }
+  function sameSite(a, b) { return siteBase(a) === siteBase(b); }
   // This frame's host, plus the hosts of the pages it is embedded in (Chromium exposes these).
   const pageHosts = [location.hostname, ...[...(location.ancestorOrigins || [])].map(o => {
     try { return new URL(o).hostname; } catch { return ''; }
   })].map(h => h.toLowerCase()).filter(Boolean);
-  const siteMatches = (host, site) => host === site || host.endsWith('.' + site);
-  const exclusionsFor = sites => sites.filter(site => pageHosts.some(host => siteMatches(host, site)));
-  const isExcluded = () => exclusionsFor(config.excludedSites).length > 0;
+  // A site covers its subdomains and the same name with any ending: youtube.com covers m.youtube.co.uk.
+  const siteMatches = (host, site) => {
+    const h = siteBase(host);
+    const s = siteBase(site);
+    return h === s || h.endsWith('.' + s);
+  };
+  const onThisPage = site => pageHosts.some(host => siteMatches(host, site));
+  const exclusionsFor = sites => sites.filter(onThisPage);
+  const perSite = () => config.siteMode === 'perSite';
+  // Exclusions only apply in "all sites" mode; per-site mode picks words by their own sites.
+  const isExcluded = () => !perSite() && exclusionsFor(config.excludedSites).length > 0;
+  // A word with sites only shows on them, in both modes. A word without any shows
+  // everywhere in "all sites" mode and nowhere in per-site mode.
+  const isActive = w => (w.sites.length ? w.sites.some(onThisPage) : !perSite());
   const effective = w => (w.color ? w : config);
   let config = load();
   const save = () => { GM_setValue(KEY, config); apply(); };
@@ -138,7 +173,8 @@
     if (!config.enabled || !config.words.length || isExcluded()) return;
     const norm = config.caseSensitive ? s => foldApos(s) : s => foldApos(s.toLowerCase());
     const lookup = new Map();
-    config.words.forEach((w, i) => { if (!lookup.has(norm(w.text))) lookup.set(norm(w.text), i); });
+    config.words.forEach((w, i) => { if (isActive(w) && !lookup.has(norm(w.text))) lookup.set(norm(w.text), i); });
+    if (!lookup.size) return;
     const body = [...lookup.keys()]
       .sort((a, b) => b.length - a.length)
       .map(s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+').replace(APOS, APOS_CLASS))
@@ -283,7 +319,7 @@
   function apply() {
     updatePageStyle();
     // Only rescan when the words, options or exclusion change, not when a colour does.
-    const next = JSON.stringify([config.enabled, isExcluded(), config.wholeWord, config.caseSensitive, config.words.map(w => w.text)]);
+    const next = JSON.stringify([config.enabled, isExcluded(), config.wholeWord, config.caseSensitive, config.words.filter(isActive).map(w => w.text)]);
     if (next === signature) return;
     signature = next;
     observer.disconnect();
@@ -379,7 +415,25 @@
 
     ul { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 8px; }
     li { display: flex; align-items: center; gap: 2px; padding: 3px 3px 3px 4px; border-radius: 12px; border: 1px solid transparent; }
-    li[aria-current="true"] { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
+    li.selected { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
+    li.off .hl { opacity: .5; }
+    .tag { font-size: 11px; color: var(--muted); padding: 0 4px; white-space: nowrap; max-width: 140px; overflow: hidden; text-overflow: ellipsis; }
+    .tag.here { color: var(--accent); font-weight: 600; }
+    .tag.none { font-style: italic; }
+    .select-bar { display: flex; align-items: center; gap: 6px; margin: 0 0 10px; }
+    #selCount { flex: 1; font-size: 12px; color: var(--muted); }
+    .ghost:disabled { opacity: .45; cursor: default; background: var(--card); }
+    .segmented { display: flex; padding: 3px; border-radius: 12px; background: var(--bg); border: 1px solid var(--edge); }
+    .segmented button { flex: 1; border: 0; border-radius: 9px; padding: 7px 10px; background: none; color: var(--muted); font-weight: 600; font-size: 13px; }
+    .segmented button[aria-checked="true"] { background: var(--accent); color: #fff; }
+    .segmented + .hint { margin-top: 10px; }
+    .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+    .chip { border: 1px solid var(--edge); border-radius: 999px; padding: 4px 10px; background: var(--bg); font-size: 13px; color: var(--muted); }
+    .chip:hover { border-color: var(--accent); color: var(--text); }
+    .chip[aria-pressed="true"] { border-color: var(--accent); background: var(--accent); color: #fff; }
+    .chip[aria-pressed="mixed"] { border-color: var(--accent); border-style: dashed; color: var(--text); }
+    .chip.new { border-style: dashed; }
+    #assignForm { margin-top: 8px; }
     .word { border: 0; background: none; padding: 2px 4px; border-radius: 8px; max-width: 280px; overflow: hidden;
       text-overflow: ellipsis; white-space: nowrap; }
     .remove { width: 22px; height: 22px; border: 0; border-radius: 7px; background: none; color: var(--muted); font-size: 15px; line-height: 1; }
@@ -439,7 +493,7 @@
     <section class="panel" role="dialog" aria-modal="true" aria-labelledby="title">
       <header>
         <div class="logo" aria-hidden="true">Aa</div>
-        <div><h2 id="title">The Words Highlighter <span class="version" id="version"></span></h2><p>Your words, highlighted on every site</p></div>
+        <div><h2 id="title">The Words Highlighter <span class="version" id="version"></span></h2><p id="tagline">Your words, highlighted on every site</p></div>
         <div class="head-actions">
           <input type="checkbox" class="switch" id="enabled" role="switch" aria-label="Highlighting on">
           <button type="button" class="icon" id="close" aria-label="Close">×</button>
@@ -465,6 +519,15 @@
           </span>
         </div>
         <p class="hint" id="modeHint"></p>
+        <div id="assign" hidden>
+          <div class="label" id="assignLabel">Sites</div>
+          <p class="hint" id="assignHint"></p>
+          <div class="chips" id="assignSites"></div>
+          <form class="add small" id="assignForm">
+            <input id="assignInput" placeholder="Add a new site, e.g. youtube.com" autocomplete="off" spellcheck="false" aria-label="New site for the selected words">
+            <button class="primary" type="submit">Add</button>
+          </form>
+        </div>
         <div class="label">Default colors</div>
         <div class="swatches" id="defaults"></div>
         <div class="label">Custom colors</div>
@@ -507,20 +570,39 @@
           <p><b>Punctuation</b> must match exactly: "rabbit, was a" won't match "rabbit was a".</p>
           <p><b>Formatting:</b> the phrase must be in one unbroken piece of text. If a site puts a link or bold text in the middle (rabbit <b>was</b> a), that spot isn't highlighted.</p>
         </details>
+        <div class="select-bar" id="selectBar">
+          <span id="selCount"></span>
+          <button type="button" class="ghost" id="selectAll">Select all</button>
+          <button type="button" class="ghost" id="deselect">Deselect</button>
+        </div>
         <ul id="list"></ul>
         <p class="empty" id="emptyWords">No words yet. Add one above.</p>
-        <p class="hint" id="wordsHint" style="margin:10px 0 0">Click a word to give it its own color. "Default" puts it back on the default color.</p>
+        <p class="hint" id="wordsHint" style="margin:10px 0 0"></p>
       </div>
 
       <div class="card">
-        <div class="label">Excluded sites</div>
-        <p class="hint">No highlighting on these sites or their subdomains.</p>
-        <form class="add small" id="addSite">
-          <input id="site" placeholder="e.g. youtube.com" autocomplete="off" spellcheck="false" aria-label="Site to exclude">
-          <button class="primary" type="submit">Exclude</button>
-        </form>
-        <button type="button" class="ghost" id="excludeHere"></button>
-        <ul class="sites" id="sites"></ul>
+        <div class="label">Where to highlight</div>
+        <div class="segmented" role="radiogroup" aria-label="Where to highlight">
+          <button type="button" role="radio" id="modeAll">All sites</button>
+          <button type="button" role="radio" id="modePer">Per site</button>
+        </div>
+        <p class="hint" id="siteModeHint"></p>
+        <div id="excludedBox">
+          <div class="label">Excluded sites</div>
+          <p class="hint">No highlighting on these sites, their subdomains, or the same site with another ending (.com, .org, .com.au …).</p>
+          <form class="add small" id="addSite">
+            <input id="site" placeholder="e.g. youtube.com" autocomplete="off" spellcheck="false" aria-label="Site to exclude">
+            <button class="primary" type="submit">Exclude</button>
+          </form>
+          <button type="button" class="ghost" id="excludeHere"></button>
+          <ul class="sites" id="sites"></ul>
+        </div>
+        <div id="knownBox">
+          <div class="label">Remembered sites</div>
+          <p class="hint">Offered when you pick sites for words. A site also covers its subdomains and other endings (.com, .org, .com.au …). Removing one here takes it off every word.</p>
+          <ul class="sites" id="known"></ul>
+          <p class="empty" id="knownEmpty">No sites yet. Select a word above and add a site to it.</p>
+        </div>
       </div>
 
       <div class="card options">
@@ -568,7 +650,10 @@
     root.innerHTML = trustedHTML(PANEL_HTML);
     const $ = id => root.getElementById(id);
     $('version').textContent = `v${typeof GM_info !== 'undefined' && GM_info?.script?.version || VERSION}`;
-    let editing = null; // index of the word being edited, or null for the default colour
+    // Texts of the selected words. Nothing selected means the controls edit the default colour.
+    const selected = new Set();
+    const selectedWords = () => config.words.filter(w => selected.has(w.text));
+    const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
     // Undo/redo history for removals and colour resets (kept while the panel is open).
     // Each entry re-applies or reverts itself by name, so it stays correct as lists change.
@@ -605,7 +690,7 @@
         else $('toastSecs').textContent = `${toastLeft}s`;
       }, 1000);
     };
-    const commit = () => { editing = null; save(); render(); };
+    const commit = () => { selected.clear(); save(); render(); };
     // Run an action now and remember how to undo it.
     const act = (label, apply, revert) => {
       apply();
@@ -634,24 +719,30 @@
     };
     const sameText = (a, b) => (config.caseSensitive ? foldApos(a) === foldApos(b) : foldApos(a.toLowerCase()) === foldApos(b.toLowerCase()));
     const findWord = text => config.words.find(w => sameText(w.text, text));
-    const resetWord = i => {
-      const w = config.words[i];
-      if (!w?.color) return;
-      const { text } = w;
-      const before = { color: w.color, opacity: w.opacity };
-      act(`"${text}" now uses the default color`,
-        () => { const x = findWord(text); if (x) x.color = x.opacity = null; },
-        () => { const x = findWord(text); if (x) Object.assign(x, before); });
+    // Undoable change to the colours of several words, remembered by text.
+    const recolor = (label, words, change) => {
+      const before = new Map(words.map(w => [w.text, { color: w.color, opacity: w.opacity }]));
+      act(label,
+        () => { for (const t of before.keys()) { const x = findWord(t); if (x) change(x); } },
+        () => { for (const [t, b] of before) { const x = findWord(t); if (x) Object.assign(x, b); } });
+    };
+    const resetWords = texts => {
+      const own = texts.map(findWord).filter(w => w?.color);
+      if (!own.length) return;
+      recolor(own.length === 1 ? `"${own[0].text}" now uses the default color` : `${own.length} words now use the default color`,
+        own, x => { x.color = x.opacity = null; });
     };
 
-    // Style shown in the controls: the default, or the edited word's own/inherited style.
-    const current = () => (editing === null ? config : effective(config.words[editing]));
-    // Change the default, or give the edited word its own style (starting from the default).
+    // Style shown in the controls: the default, or the first selected word's own/inherited style.
+    const current = () => { const sel = selectedWords(); return sel.length ? effective(sel[0]) : config; };
+    // Change the default, or give every selected word its own style (starting from the default).
     const setStyle = (key, value) => {
-      if (editing === null) { config[key] = value; return; }
-      const w = config.words[editing];
-      if (!w.color) { w.color = config.color; w.opacity = config.opacity; }
-      w[key] = value;
+      const sel = selectedWords();
+      if (!sel.length) { config[key] = value; return; }
+      for (const w of sel) {
+        if (!w.color) { w.color = config.color; w.opacity = config.opacity; }
+        w[key] = value;
+      }
     };
 
     const swatch = (color, label, removable) => {
@@ -686,21 +777,78 @@
     };
 
     const setColor = color => {
-      setStyle('color', color.toLowerCase());
+      const c = color.toLowerCase();
+      const sel = selectedWords();
+      // Several words at once can wipe out their own colours, so make it undoable.
+      if (sel.length > 1) {
+        recolor(`Changed the color of ${sel.length} words`, sel, x => { if (!x.color) x.opacity = config.opacity; x.color = c; });
+        return;
+      }
+      setStyle('color', c);
       save();
       render();
     };
 
+    // ---- per-site assignment ----
+    const wordHasSite = (w, site) => w.sites.some(x => sameSite(x, site));
+    const toggleSite = (site, remove) => {
+      for (const w of selectedWords()) {
+        w.sites = w.sites.filter(x => !sameSite(x, site));
+        if (!remove) w.sites.push(site);
+      }
+      save();
+      render();
+    };
+    // Give the selected words a site, remembering it for next time.
+    const assignSite = value => {
+      const site = parseSite(value);
+      if (!site) { showToast('That doesn’t look like a site. Try something like youtube.com', 'none'); return false; }
+      const known = config.knownSites.find(x => sameSite(x, site));
+      if (!known) config.knownSites.push(site);
+      const use = known || site;
+      for (const w of selectedWords()) if (!wordHasSite(w, use)) w.sites.push(use);
+      if (known && known !== site) showToast(`Used ${known}: it already covers ${site}`, 'none');
+      save();
+      render();
+      return true;
+    };
+    const renderAssign = sel => {
+      const chips = config.knownSites.map(site => {
+        const n = sel.filter(w => wordHasSite(w, site)).length;
+        const all = n === sel.length;
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'chip';
+        b.textContent = site;
+        b.setAttribute('aria-pressed', all ? 'true' : n ? 'mixed' : 'false');
+        b.title = all ? `Click to take ${site} off` : n ? `${n} of ${sel.length} selected words have it. Click to give it to all of them` : `Click to highlight on ${site}`;
+        b.addEventListener('click', () => toggleSite(site, all));
+        return b;
+      });
+      const here = parseSite(location.hostname);
+      if (here && !config.knownSites.some(x => sameSite(x, here))) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'chip new';
+        b.textContent = `+ This site (${here})`;
+        b.addEventListener('click', () => assignSite(here));
+        chips.push(b);
+      }
+      if (!chips.length) chips.push(Object.assign(document.createElement('span'), { className: 'empty', textContent: 'No sites yet. Add one below.' }));
+      $('assignInput').placeholder = perSite() ? 'Add a new site, e.g. youtube.com' : 'Limit to a new site, e.g. youtube.com';
+      $('assignSites').replaceChildren(...chips);
+    };
+
     const render = () => {
-      if (editing !== null && !config.words[editing]) editing = null;
+      for (const t of selected) if (!config.words.some(w => w.text === t)) selected.delete(t);
+      const sel = selectedWords();
       const style = current();
-      const editedWord = editing === null ? null : config.words[editing];
       $('enabled').checked = config.enabled;
-      const blockers = exclusionsFor(config.excludedSites);
+      const blockers = perSite() ? [] : exclusionsFor(config.excludedSites);
       $('banner').hidden = !blockers.length;
       $('bannerText').textContent = `Highlighting is off here: ${blockers.join(', ')} is excluded.`;
       const here = normalizeSite(location.hostname);
-      $('excludeHere').hidden = !here || blockers.length > 0;
+      $('excludeHere').hidden = !here || blockers.length > 0 || config.excludedSites.some(x => sameSite(x, here));
       $('excludeHere').textContent = `Exclude this site (${here})`;
       $('sites').replaceChildren(...config.excludedSites.map(site => {
         const li = document.createElement('li');
@@ -721,22 +869,79 @@
         li.append(name, remove);
         return li;
       }));
+      // Where to highlight
+      const per = perSite();
+      $('modeAll').setAttribute('aria-checked', String(!per));
+      $('modePer').setAttribute('aria-checked', String(per));
+      $('excludedBox').hidden = per;
+      $('tagline').textContent = per ? 'Your words, highlighted on the sites you choose' : 'Your words, highlighted on every site';
+      if (per) {
+        const live = config.words.filter(isActive).length;
+        const loose = config.words.filter(w => !w.sites.length).length;
+        $('siteModeHint').textContent = `Each word is highlighted only on the sites you give it. On this page: ${live} of ${plural(config.words.length, 'word')}.`
+          + (loose ? ` ${plural(loose, 'word')} ${loose === 1 ? 'has' : 'have'} no site yet and ${loose === 1 ? 'is' : 'are'} not highlighted anywhere.` : '');
+      } else {
+        const limited = config.words.filter(w => w.sites.length).length;
+        $('siteModeHint').textContent = 'Every word is highlighted on every site, except the excluded ones.'
+          + (limited ? ` ${plural(limited, 'word')} ${limited === 1 ? 'is' : 'are'} limited to ${limited === 1 ? 'its' : 'their'} own sites.` : ' Select a word to limit it to certain sites.');
+      }
+      $('known').replaceChildren(...config.knownSites.map(site => {
+        const li = document.createElement('li');
+        li.className = 'site';
+        const users = config.words.filter(w => wordHasSite(w, site));
+        const name = document.createElement('span');
+        name.textContent = site;
+        name.title = users.length ? users.map(w => w.text).join(', ') : 'No words use it';
+        const count = Object.assign(document.createElement('span'), { className: 'tag', textContent: String(users.length) });
+        const remove = document.createElement('button');
+        remove.type = 'button';
+        remove.className = 'remove';
+        remove.textContent = '×';
+        remove.setAttribute('aria-label', `Forget ${site}`);
+        remove.addEventListener('click', () => {
+          const at = config.knownSites.indexOf(site);
+          const had = config.words.map(w => [w.text, w.sites.filter(x => sameSite(x, site))]).filter(([, list]) => list.length);
+          act(`Forgot ${site}${had.length ? ` and took it off ${plural(had.length, 'word')}` : ''}`,
+            () => {
+              config.knownSites = config.knownSites.filter(x => x !== site);
+              for (const w of config.words) w.sites = w.sites.filter(x => !sameSite(x, site));
+            },
+            () => {
+              if (!config.knownSites.includes(site)) config.knownSites.splice(at, 0, site);
+              for (const [t, list] of had) { const x = findWord(t); if (x) x.sites.push(...list.filter(v => !x.sites.includes(v))); }
+            });
+        });
+        li.append(name, count, remove);
+        return li;
+      }));
+      $('knownEmpty').hidden = config.knownSites.length > 0;
+
       $('wholeWord').checked = config.wholeWord;
       $('ignoreCase').checked = !config.caseSensitive;
       $('mode').replaceChildren();
-      if (editing === null) {
+      if (!sel.length) {
         $('mode').append(Object.assign(document.createElement('b'), { textContent: 'Default color' }));
         $('modeHint').textContent = 'Used by every word that does not have its own color.';
       } else {
         const b = document.createElement('b');
-        b.textContent = `"${editedWord.text}"`;
-        $('mode').append('Color for ', b);
-        $('modeHint').textContent = editedWord.color
-          ? 'This word has its own color. "Use default" puts it back on the default color.'
-          : 'This word uses the default color. Pick a color to give it its own.';
+        b.textContent = sel.length === 1 ? `"${sel[0].text}"` : `${sel.length} words`;
+        $('mode').append('Selected: ', b);
+        if (sel.length > 1) {
+          $('modeHint').textContent = 'Pick a color to give all of them that color. "Use default" puts them back on the default color.';
+        } else {
+          $('modeHint').textContent = sel[0].color
+            ? 'This word has its own color. "Use default" puts it back on the default color.'
+            : 'This word uses the default color. Pick a color to give it its own.';
+        }
       }
-      $('done').hidden = editing === null;
-      $('useDefault').hidden = !editedWord?.color;
+      $('done').hidden = !sel.length;
+      $('useDefault').hidden = !sel.some(w => w.color);
+      $('assign').hidden = !sel.length;
+      $('assignLabel').textContent = per ? 'Sites' : 'Only on these sites';
+      $('assignHint').textContent = per
+        ? 'Highlighted only on the sites picked here. With none, not highlighted anywhere.'
+        : 'Leave all unpicked to highlight everywhere. Pick sites to highlight only there.';
+      if (sel.length) renderAssign(sel);
 
       $('defaults').replaceChildren(...DEFAULT_COLORS.map(([name, c]) => swatch(c, name, false)));
       $('customs').replaceChildren(...config.customColors.map(c => swatch(c, `Custom ${c}`, true)));
@@ -746,10 +951,11 @@
         p.textContent = 'None saved yet. Pick a color below and save it.';
         $('customs').append(p);
       }
-      for (const s of root.querySelectorAll('.swatch')) s.setAttribute('aria-pressed', String(s.dataset.color === style.color.toLowerCase()));
+      const mixed = sel.some(w => effective(w).color !== style.color);
+      for (const s of root.querySelectorAll('.swatch')) s.setAttribute('aria-pressed', String(!mixed && s.dataset.color === style.color.toLowerCase()));
 
       $('picker').value = style.color;
-      $('hex').textContent = style.color.toUpperCase();
+      $('hex').textContent = mixed ? 'Mixed colors' : style.color.toUpperCase();
       $('saveColor').disabled = config.customColors.some(c => c.toLowerCase() === style.color.toLowerCase());
       $('opacity').value = String(Math.round(style.opacity * 100));
       $('opv').textContent = `${Math.round(style.opacity * 100)}%`;
@@ -758,21 +964,50 @@
       $('count').textContent = config.words.length ? `(${config.words.length})` : '';
       $('emptyWords').hidden = config.words.length > 0;
       $('wordsHint').hidden = !config.words.length;
+      $('wordsHint').textContent = per
+        ? 'Click words to select them, then pick their sites and color above. Words with no site are not highlighted.'
+        : 'Click words to select them, then give them their own color or limit them to certain sites above. "Default" puts a word back on the default color.';
+      $('selectBar').hidden = !config.words.length;
+      $('selCount').textContent = sel.length ? `${sel.length} selected` : '';
+      $('selectAll').disabled = sel.length === config.words.length;
+      $('deselect').disabled = !sel.length;
       $('list').replaceChildren(...config.words.map((w, i) => {
         const li = document.createElement('li');
         li.dataset.wordRow = '';
-        li.setAttribute('aria-current', String(i === editing));
+        const isSelected = selected.has(w.text);
+        li.classList.toggle('selected', isSelected);
         const word = document.createElement('button');
         word.type = 'button';
         word.className = 'word';
-        word.title = 'Click to change this word’s color';
+        word.setAttribute('aria-pressed', String(isSelected));
+        word.title = isSelected ? 'Click to deselect' : 'Click to select (you can select several)';
         const chip = document.createElement('span');
         chip.className = 'hl';
         chip.textContent = w.text;
         paint(chip, effective(w));
         word.append(chip);
-        word.addEventListener('click', () => { editing = editing === i ? null : i; render(); });
+        word.addEventListener('click', () => {
+          if (!selected.delete(w.text)) selected.add(w.text);
+          render();
+        });
         li.append(word);
+        li.classList.toggle('off', !isActive(w)); // not highlighted on this page
+        if (per || w.sites.length) {
+          const tag = document.createElement('span');
+          tag.className = 'tag';
+          if (!w.sites.length) {
+            tag.classList.add('none');
+            tag.textContent = 'no site';
+            tag.title = 'Not highlighted anywhere until you give it a site';
+          } else {
+            const here = w.sites.filter(onThisPage);
+            const first = here[0] || w.sites[0];
+            tag.textContent = w.sites.length > 1 ? `${first} +${w.sites.length - 1}` : first;
+            tag.classList.toggle('here', here.length > 0);
+            tag.title = w.sites.join(', ') + (here.length ? ' (highlighted on this page)' : '');
+          }
+          li.append(tag);
+        }
         if (w.color) {
           // One click back to the default colour, without opening the editor.
           const reset = document.createElement('button');
@@ -782,7 +1017,7 @@
           reset.setAttribute('aria-label', `Use the default color for ${w.text}`);
           reset.innerHTML = trustedHTML('<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/></svg>');
           reset.append('Default');
-          reset.addEventListener('click', () => resetWord(i));
+          reset.addEventListener('click', () => resetWords([w.text]));
           li.append(reset);
         }
         const remove = document.createElement('button');
@@ -791,11 +1026,11 @@
         remove.textContent = '×';
         remove.setAttribute('aria-label', `Remove ${w.text}`);
         remove.addEventListener('click', () => {
-          const gone = { ...w };
-          editing = null;
+          const gone = { ...w, sites: [...w.sites] };
+          selected.delete(w.text);
           act(`Removed "${gone.text}"`,
             () => { config.words = config.words.filter(x => !sameText(x.text, gone.text)); },
-            () => { if (!findWord(gone.text)) config.words.splice(Math.min(i, config.words.length), 0, { ...gone }); });
+            () => { if (!findWord(gone.text)) config.words.splice(Math.min(i, config.words.length), 0, { ...gone, sites: [...gone.sites] }); });
         });
         li.append(remove);
         return li;
@@ -821,13 +1056,24 @@
         $('word').select();
         return;
       }
-      config.words.push({ text, color: null, opacity: null }); // follows the default
-      editing = null;
+      config.words.push({ text, color: null, opacity: null, sites: [] }); // follows the default
+      // Per site: select the new word so its sites can be picked straight away.
+      if (perSite()) { selected.clear(); selected.add(text); }
       save();
       $('word').value = '';
       render();
     });
-    $('done').addEventListener('click', () => { editing = null; render(); });
+    $('done').addEventListener('click', () => { selected.clear(); render(); });
+    $('selectAll').addEventListener('click', () => { for (const w of config.words) selected.add(w.text); render(); });
+    $('deselect').addEventListener('click', () => { selected.clear(); render(); });
+    $('assignForm').addEventListener('submit', e => {
+      e.preventDefault();
+      if (assignSite($('assignInput').value)) $('assignInput').value = '';
+      else $('assignInput').select();
+    });
+    const setMode = mode => { if (config.siteMode !== mode) { config.siteMode = mode; save(); render(); } };
+    $('modeAll').addEventListener('click', () => setMode('all'));
+    $('modePer').addEventListener('click', () => setMode('perSite'));
 
     // Import: commas if the file has any, otherwise spaces (new lines count as separators too).
     const parseWords = text => {
@@ -858,8 +1104,8 @@
         return;
       }
       const skipped = found - fresh.length;
-      act(`Imported ${fresh.length} word${fresh.length === 1 ? '' : 's'}${skipped ? ` (${skipped} skipped)` : ''}`,
-        () => { for (const t of fresh) if (!findWord(t)) config.words.push({ text: t, color: null, opacity: null }); },
+      act(`Imported ${plural(fresh.length, 'word')}${skipped ? ` (${skipped} skipped)` : ''}${perSite() ? ': give them sites to highlight them' : ''}`,
+        () => { for (const t of fresh) if (!findWord(t)) config.words.push({ text: t, color: null, opacity: null, sites: [] }); },
         () => { config.words = config.words.filter(w => !fresh.some(t => sameText(t, w.text))); });
     });
     $('exportBtn').addEventListener('click', () => {
@@ -873,21 +1119,24 @@
       a.remove();
       showToast(`Exported ${config.words.length} word${config.words.length === 1 ? '' : 's'}`, 'none');
     });
-    $('useDefault').addEventListener('click', () => resetWord(editing));
+    $('useDefault').addEventListener('click', () => resetWords([...selected]));
     $('undo').addEventListener('click', () => (toastMode === 'undo' ? undo() : redo()));
-    // Clicking anywhere outside the colour controls and the word list deselects the word.
+    // Clicking anywhere outside the colour controls and the word list deselects the words.
     root.addEventListener('click', e => {
-      if (editing === null) return;
+      if (!selected.size) return;
       const path = e.composedPath();
       // Word rows are re-created on render, so test a marker rather than DOM containment.
-      if (path.includes($('styleCard')) || path.includes($('toast')) || path.some(n => n.dataset?.wordRow !== undefined)) return;
-      editing = null;
+      if (path.includes($('styleCard')) || path.includes($('toast')) || path.includes($('selectBar'))
+        || path.some(n => n.dataset?.wordRow !== undefined)) return;
+      selected.clear();
       render();
     });
     const addSite = value => {
-      const site = normalizeSite(value);
-      if (!site || !/^[a-z0-9.-]+$/.test(site) || !site.includes('.') && site !== 'localhost') return false;
-      if (!config.excludedSites.includes(site)) config.excludedSites.push(site);
+      const site = parseSite(value);
+      if (!site) return false;
+      const already = config.excludedSites.find(x => sameSite(x, site));
+      if (already) showToast(already === site ? `${site} is already excluded` : `${site} is already excluded as ${already}`, 'none');
+      else config.excludedSites.push(site);
       save();
       render();
       return true;
@@ -937,7 +1186,7 @@
     const onKey = e => {
       const target = e.composedPath()[0];
       if (e.key === 'Escape') {
-        if (editing !== null) { editing = null; render(); } else close();
+        if (selected.size) { selected.clear(); render(); } else close();
         return;
       }
       if ((e.key === 'Delete' || e.key === 'Backspace') && target?.twhRemove) { target.twhRemove(); return; }
