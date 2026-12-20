@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         The-Words-Highlighter
 // @namespace    https://github.com/xXSalamanderXx/Salamander-Userscripts
-// @version      1.5.0
+// @version      1.5.1
 // @description  Highlight your own list of words on every site or only on the sites you choose, with your choice of colour and transparency.
 // @author       xXSalamanderXx
 // @license      MIT
@@ -26,7 +26,7 @@
   'use strict';
 
   const KEY = 'twh-config';
-  const VERSION = '1.5.0'; // fallback if the userscript manager does not expose GM_info
+  const VERSION = '1.5.1'; // fallback if the userscript manager does not expose GM_info
   const TAG = 'twh-hl';
   const DEFAULT_COLORS = [
     ['Red', '#ef4444'], ['Pink', '#ec4899'], ['Orange', '#f97316'],
@@ -51,9 +51,11 @@
   const foldApos = s => s.replace(APOS, "'");
 
   // ---------- config ----------
-  const load = () => {
-    const raw = GM_getValue(KEY, null);
+  const load = () => normalize(GM_getValue(KEY, null));
+  // Clean up stored settings, or settings from a backup file, filling in anything missing.
+  const normalize = raw => {
     const cfg = { ...DEFAULTS, ...(raw && typeof raw === 'object' ? raw : {}) };
+    for (const k of ['enabled', 'wholeWord', 'caseSensitive']) if (typeof cfg[k] !== 'boolean') cfg[k] = DEFAULTS[k];
     const opacity = v => (Number.isFinite(v) ? Math.min(1, Math.max(0.05, v)) : DEFAULTS.opacity);
     if (!isHex(cfg.color)) cfg.color = DEFAULTS.color;
     cfg.color = cfg.color.toLowerCase();
@@ -615,6 +617,17 @@
           <input type="checkbox" class="switch" id="ignoreCase">
         </label>
       </div>
+      <div class="card">
+        <div class="card-head">
+          <span class="label" style="margin:0">Backup</span>
+          <span class="mode-actions">
+            <button type="button" class="ghost" id="backupImportBtn">Import settings</button>
+            <button type="button" class="ghost" id="backupExportBtn">Export settings</button>
+          </span>
+        </div>
+        <p class="hint" style="margin:0">Saves everything in one file: words, their colors and sites, the default color, custom colors, where to highlight, excluded and remembered sites, and the options. Importing a backup replaces all your current settings (you can undo it).</p>
+        <input type="file" id="backupFile" accept=".json,application/json" hidden>
+      </div>
       <section class="support">
         <div class="support-title">
           <svg class="heart" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s-7.5-4.7-9.7-9A5.6 5.6 0 0 1 12 5.6 5.6 5.6 0 0 1 21.7 12c-2.2 4.3-9.7 9-9.7 9z"/></svg>
@@ -1080,20 +1093,27 @@
       const parts = text.includes(',') ? text.split(/[,\r\n]+/) : text.split(/\s+/);
       return parts.map(p => p.trim().replace(/^["'“”‘’]+|["'“”‘’]+$/g, '').replace(/\s+/g, ' ')).filter(Boolean);
     };
+    const readFile = file => new Promise(resolve => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.onerror = () => { showToast('Could not read that file.', 'none'); resolve(null); };
+      reader.readAsText(file);
+    });
+    const download = (name, type, body) => {
+      const a = document.createElement('a');
+      a.href = `data:${type};charset=utf-8,` + encodeURIComponent(body);
+      a.download = name;
+      root.append(a);
+      a.click();
+      a.remove();
+    };
     $('importBtn').addEventListener('click', () => $('importFile').click());
     $('importFile').addEventListener('change', async e => {
       const file = e.target.files?.[0];
       e.target.value = '';
       if (!file) return;
-      let text;
-      try {
-        text = await new Promise((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onload = () => resolve(String(reader.result));
-          reader.onerror = () => reject(reader.error);
-          reader.readAsText(file);
-        });
-      } catch { showToast('Could not read that file.', 'none'); return; }
+      const text = await readFile(file);
+      if (text === null) return;
       const fresh = [];
       for (const word of parseWords(text)) {
         if (!findWord(word) && !fresh.some(x => sameText(x, word))) fresh.push(word);
@@ -1111,13 +1131,38 @@
     $('exportBtn').addEventListener('click', () => {
       if (!config.words.length) { showToast('No words to export yet.', 'none'); return; }
       const body = config.words.map(w => w.text.replace(/,/g, ' ')).join(', ');
-      const a = document.createElement('a');
-      a.href = 'data:text/plain;charset=utf-8,' + encodeURIComponent(body + '\n');
-      a.download = 'words-highlighter-words.txt';
-      root.append(a);
-      a.click();
-      a.remove();
+      download('words-highlighter-words.txt', 'text/plain', body + '\n');
       showToast(`Exported ${config.words.length} word${config.words.length === 1 ? '' : 's'}`, 'none');
+    });
+
+    // Full backup: the whole configuration as JSON.
+    const BACKUP_APP = 'the-words-highlighter';
+    $('backupExportBtn').addEventListener('click', () => {
+      const backup = { app: BACKUP_APP, scriptVersion: $('version').textContent.slice(1), exportedAt: new Date().toISOString(), config };
+      download(`words-highlighter-backup-${new Date().toISOString().slice(0, 10)}.json`, 'application/json', JSON.stringify(backup, null, 2) + '\n');
+      showToast(`Exported all settings (${plural(config.words.length, 'word')})`, 'none');
+    });
+    $('backupImportBtn').addEventListener('click', () => $('backupFile').click());
+    $('backupFile').addEventListener('change', async e => {
+      const file = e.target.files?.[0];
+      e.target.value = '';
+      if (!file) return;
+      const text = await readFile(file);
+      if (text === null) return;
+      let data;
+      try { data = JSON.parse(text); } catch { data = null; }
+      // Accept our backup wrapper, or a bare settings object with a word list.
+      const raw = data?.app === BACKUP_APP ? data.config : data;
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw) || !Array.isArray(raw.words)) {
+        showToast('That is not a Words Highlighter backup file.', 'none');
+        return;
+      }
+      const next = normalize(raw);
+      const before = normalize(JSON.parse(JSON.stringify(config)));
+      selected.clear();
+      act(`Restored all settings (${plural(next.words.length, 'word')})`,
+        () => { config = normalize(JSON.parse(JSON.stringify(next))); },
+        () => { config = normalize(JSON.parse(JSON.stringify(before))); });
     });
     $('useDefault').addEventListener('click', () => resetWords([...selected]));
     $('undo').addEventListener('click', () => (toastMode === 'undo' ? undo() : redo()));
