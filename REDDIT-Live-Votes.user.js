@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         REDDIT-Live-Votes
 // @namespace    https://github.com/xXSalamanderXx/Salamander-Userscripts
-// @version      1.2.0
+// @version      1.3.0
 // @description  Keeps every vote count on Reddit up to date (feeds, post pages, comments, profiles) instead of frozen until you reload, with exact counts on hover and an option to show whole numbers.
 // @author       xXSalamanderXx
 // @license      MIT
@@ -31,7 +31,7 @@
   'use strict';
 
   const KEY = 'lv-settings';
-  const VERSION = '1.2.0'; // fallback if the userscript manager does not expose GM_info
+  const VERSION = '1.3.0'; // fallback if the userscript manager does not expose GM_info
   const DEFAULTS = {
     enabled: true,
     refreshSeconds: 15,
@@ -289,10 +289,10 @@
     return Math.abs(parseFloat(m[1]) * mult - n) <= mult * 0.5 * Math.pow(10, -decimals);
   }
 
-  // Writes a fresh score into the page. Returns whether it changed.
+  // Writes a fresh score into the page. Returns how much it changed by.
   function applyScore(item, score) {
     const box = getBox(item);
-    if (!box) return false;
+    if (!box) return 0;
     const numbers = box.querySelectorAll('faceplate-number');
     let old = scoreOf(item);
     if (numbers.length) {
@@ -314,9 +314,9 @@
     }
     knownScore.set(item, score);
     decorate(item);
-    const changed = old !== null && old !== score;
-    if (changed && settings.flashChanges) flash(item, score > old);
-    return changed;
+    const delta = old === null ? 0 : score - old;
+    if (delta && settings.flashChanges) flash(item, delta > 0);
+    return delta;
   }
 
   // ---------- Which counts need a refresh ----------
@@ -453,6 +453,30 @@
   // ---------- Refreshing ----------
 
   const status = { source: '', at: 0, counts: 0, changed: 0, error: '', apiError: '' };
+
+  // Session statistics: kept for this tab (through reloads and other Reddit
+  // pages) until the tab is closed or they are reset. A count going from 10
+  // to 13 adds 3 upvotes; your own votes are not counted, because the count
+  // already shows them before the next update.
+  const STATS_KEY = 'lv-session-stats';
+  const freshStats = () => ({ up: 0, down: 0, changed: 0, requests: 0, since: Date.now() });
+  const loadStats = () => {
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(STATS_KEY));
+      if (saved && typeof saved === 'object') return { ...freshStats(), ...saved };
+    } catch { /* storage blocked */ }
+    return freshStats();
+  };
+  let stats = loadStats();
+  const saveStats = () => {
+    try {
+      sessionStorage.setItem(STATS_KEY, JSON.stringify(stats));
+    } catch { /* storage blocked */ }
+  };
+  const resetStats = () => {
+    stats = freshStats();
+    saveStats();
+  };
   let apiPausedUntil = 0;
   let busy = false;
   let lastRequest = 0;
@@ -484,6 +508,7 @@
 
     busy = true;
     lastRequest = Date.now();
+    stats = loadStats(); // another Reddit page in this tab may have added to them
     let scores = null;
     let source = '';
     let batch = [];
@@ -493,6 +518,7 @@
       if (useApi) {
         batch = due.slice(0, 100);
         try {
+          stats.requests++;
           scores = await fetchApi([...new Set(batch.map(itemId))]);
           source = 'Reddit API';
           status.apiError = '';
@@ -510,6 +536,7 @@
         if (!first) return;
         const url = pageUrl(first);
         batch = due.filter(item => pageUrl(item) === url);
+        stats.requests++;
         scores = await fetchPage(url);
         source = 'post pages';
       }
@@ -526,8 +553,14 @@
         if (score === undefined) continue;
         refreshedAt.set(item, now);
         counts++;
-        if (applyScore(item, score)) changed++;
+        const delta = applyScore(item, score);
+        if (delta) {
+          changed++;
+          if (delta > 0) stats.up += delta;
+          else stats.down -= delta;
+        }
       }
+      stats.changed += changed;
       Object.assign(status, { source, at: now, counts, changed, error: '' });
       gap = source === 'Reddit API' ? API_GAP : PAGE_GAP;
     } catch (err) {
@@ -536,6 +569,7 @@
       gap = Math.min(Math.max(gap, PAGE_GAP) * 2, MAX_BACKOFF);
       log(err.message);
     } finally {
+      saveStats();
       busy = false;
       schedule(0);
       if (ui) ui.renderStatus();
@@ -662,6 +696,19 @@
     .dot.bad { background: #ff4d4f; box-shadow: 0 0 0 3px color-mix(in srgb, #ff4d4f 25%, transparent); }
     #statusText { flex: 1; min-width: 0; }
     #statusText small { display: block; color: var(--muted); font-size: 12px; }
+    .stats-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 14px 0 8px; }
+    .stats-head .label { margin: 0; }
+    #statsSince { font-size: 12px; color: var(--muted); }
+    .stats { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
+    .stat { padding: 10px 12px; border-radius: 12px; background: var(--bg); border: 1px solid var(--edge); min-width: 0; }
+    .stat b { display: flex; align-items: center; gap: 6px; font-size: 20px; line-height: 1.2;
+      font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .stat span { display: block; font-size: 12px; color: var(--muted); }
+    .stat svg { width: 14px; height: 14px; flex: none; fill: none; stroke: currentColor; stroke-width: 3;
+      stroke-linecap: round; stroke-linejoin: round; }
+    .stat.up b { color: #2fbf71; }
+    .stat.down b { color: #ff4d4f; }
+    .small-btn { padding: 3px 9px; font-size: 12px; }
     .segmented { display: flex; padding: 3px; border-radius: 12px; background: var(--bg); border: 1px solid var(--edge); }
     .segmented button { flex: 1; border: 0; border-radius: 9px; padding: 7px 8px; background: none; color: var(--muted);
       font-weight: 600; font-size: 13px; }
@@ -703,6 +750,17 @@
             <span class="dot" id="dot"></span>
             <span id="statusText"></span>
           </div>
+          <div class="stats-head">
+            <span class="label">This session</span>
+            <span><span id="statsSince"></span> <button type="button" class="ghost small-btn" id="resetStats">Reset</button></span>
+          </div>
+          <div class="stats">
+            <div class="stat up"><b><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg><span id="statUp"></span></b><span>Upvotes detected</span></div>
+            <div class="stat down"><b><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12l7 7 7-7"/></svg><span id="statDown"></span></b><span>Downvotes detected</span></div>
+            <div class="stat"><b id="statChanged"></b><span>Counts changed</span></div>
+            <div class="stat"><b id="statRequests"></b><span>Requests to Reddit</span></div>
+          </div>
+          <p class="hint">Upvotes and downvotes are the rises and falls in counts seen while updating, since this tab opened or the last reset. Your own votes are not included.</p>
         </div>
 
         <div class="card">
@@ -829,6 +887,12 @@
         detail += `${detail ? ' ' : ''}Reddit API unavailable (${status.apiError}), so post pages are used.`;
       }
       dot.className = 'dot' + (!settings.enabled ? '' : status.error ? ' bad' : status.at ? ' ok' : '');
+      const st = loadStats();
+      $('statUp').textContent = exact(st.up);
+      $('statDown').textContent = exact(st.down);
+      $('statChanged').textContent = exact(st.changed);
+      $('statRequests').textContent = exact(st.requests);
+      $('statsSince').textContent = `since ${new Date(st.since).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`;
       $('statusText').textContent = main;
       if (detail) {
         const small = document.createElement('small');
@@ -878,6 +942,7 @@
       save();
     });
     $('refreshNow').addEventListener('click', () => { refreshNow(); renderStatus(); });
+    $('resetStats').addEventListener('click', () => { resetStats(); renderStatus(); });
 
     const close = () => { clearInterval(statusTimer); host.remove(); ui = null; };
     $('close').addEventListener('click', close);
