@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         REDDIT-Live-Votes
 // @namespace    https://github.com/xXSalamanderXx/Salamander-Userscripts
-// @version      1.4.0
+// @version      1.4.1
 // @description  Keeps every vote count on Reddit up to date (feeds, post pages, comments, profiles) instead of frozen until you reload, with exact counts on hover and an option to show whole numbers.
 // @author       xXSalamanderXx
 // @license      MIT
@@ -31,7 +31,7 @@
   'use strict';
 
   const KEY = 'lv-settings';
-  const VERSION = '1.4.0'; // fallback if the userscript manager does not expose GM_info
+  const VERSION = '1.4.1'; // fallback if the userscript manager does not expose GM_info
   const DEFAULTS = {
     enabled: true,
     refreshSeconds: 15,
@@ -292,7 +292,11 @@
     const size = Math.abs(delta);
     const label = (gain ? '+' : '\u2212') + (settings.exactNumbers ? exact(size) : formatScore(size));
     const css = getComputedStyle(pill);
-    const radius = parseFloat(css.borderTopLeftRadius) ? css.borderRadius : '999px';
+    // Reddit's vote pills always have fully round ends, but the round
+    // background may be drawn by a different element than the one around the
+    // buttons, whose own radius is then smaller. Copying that left square
+    // coloured corners, so the badge always uses fully round ends.
+    const radius = '9999px';
     const calm = !!(window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches);
 
     const madeRelative = css.position === 'static';
